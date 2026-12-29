@@ -18,6 +18,7 @@ type AppSettings struct {
 	AutoStart         bool   `json:"auto_start"`
 	MinimizeToTray    bool   `json:"minimize_to_tray"`
 	Port              int    `json:"port"`
+	ZoomSteps         int    `json:"zoom_steps"`
 	CustomEnvPath     string `json:"custom_env_path,omitempty"`
 }
 

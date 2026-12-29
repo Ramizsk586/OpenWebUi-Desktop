@@ -10,15 +10,17 @@ import (
 
 	"github.com/jchv/go-webview2/pkg/edge"
 
+	"openwebui-desktop/src/config"
 	"openwebui-desktop/src/server"
 )
 
 var (
-	webHostHwnd uintptr
-	webView     *edge.Chromium
-	webMode     bool
-	currentURL  = "localhost:8080"
-	urlMu       sync.Mutex
+	webHostHwnd  uintptr
+	webView      *edge.Chromium
+	webMode      bool
+	zoomRestored bool
+	currentURL   = "localhost:8080"
+	urlMu        sync.Mutex
 )
 
 func formatDisplayURL(raw string) string {
@@ -61,11 +63,50 @@ func layoutWebView(hwnd uintptr) {
 	}
 }
 
+func applySavedZoom() {
+	steps := config.GetSettings().ZoomSteps
+	if steps == 0 || webView == nil {
+		return
+	}
+	if steps > 10 {
+		steps = 10
+	}
+	if steps < -5 {
+		steps = -5
+	}
+	if steps > 0 {
+		for i := 0; i < steps; i++ {
+			sendCtrlKey(vkOemPlus)
+		}
+	} else {
+		for i := 0; i < -steps; i++ {
+			sendCtrlKey(vkOemMinus)
+		}
+	}
+}
+
+func changeZoom(delta int) {
+	config.UpdateSettings(func(s *config.AppSettings) {
+		if delta == 0 {
+			s.ZoomSteps = 0
+			return
+		}
+		s.ZoomSteps += delta
+		if s.ZoomSteps > 10 {
+			s.ZoomSteps = 10
+		}
+		if s.ZoomSteps < -5 {
+			s.ZoomSteps = -5
+		}
+	})
+}
+
 func showWebUI(hwnd uintptr) {
 	if webMode {
 		return
 	}
 	webMode = true
+	zoomRestored = false
 
 	if consoleHwnd != 0 {
 		procShowWindow.Call(consoleHwnd, swHide)
@@ -130,9 +171,11 @@ func showWebUI(hwnd uintptr) {
 		switch msg {
 		case "act:zoom_in":
 			sendCtrlKey(vkOemPlus)
+			changeZoom(1)
 			return
 		case "act:zoom_out":
 			sendCtrlKey(vkOemMinus)
+			changeZoom(-1)
 			return
 		case "act:devtools":
 			webView.Focus()
@@ -181,9 +224,28 @@ func showWebUI(hwnd uintptr) {
 		}
 	}
 
+	webView.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
+		if !zoomRestored {
+			zoomRestored = true
+			applySavedZoom()
+		}
+	}
+
 	webView.AcceleratorKeyCallback = func(vkey uint) bool {
 		ctrlState, _, _ := procGetKeyState.Call(vkControl)
 		ctrlDown := int16(ctrlState) < 0
+		if ctrlDown && vkey == vkOemPlus {
+			changeZoom(1)
+			return false
+		}
+		if ctrlDown && vkey == vkOemMinus {
+			changeZoom(-1)
+			return false
+		}
+		if ctrlDown && vkey == '0' {
+			changeZoom(0)
+			return false
+		}
 		if vkey == vkF && ctrlDown {
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, wmAppShowMenu, 0, 0)

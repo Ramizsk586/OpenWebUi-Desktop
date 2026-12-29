@@ -181,6 +181,10 @@ func stopServerAndReset(hwnd uintptr) {
 
 func showControlMenu(hwnd uintptr) {
 	if webMode && webView != nil {
+		if showingLog {
+			// Switch back to Web UI first so the dark Ctrl+F modal is visible
+			toggleConsoleView(hwnd)
+		}
 		webView.Eval(`if (window.__openWebUiShowCtrlModal) window.__openWebUiShowCtrlModal();`)
 		return
 	}
@@ -905,6 +909,20 @@ func Run() {
 		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(ret) <= 0 {
 			break
+		}
+		// Intercept Ctrl+F and Ctrl+` regardless of which child control (e.g. console) has focus
+		if m.message == wmKeyDown {
+			ctrlState, _, _ := procGetKeyState.Call(vkControl)
+			if int16(ctrlState) < 0 {
+				if m.wParam == vkF {
+					showControlMenu(hwnd)
+					continue
+				}
+				if m.wParam == vkOem3 {
+					toggleConsoleView(hwnd)
+					continue
+				}
+			}
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
