@@ -28,7 +28,6 @@ var (
 
 	detectMu      sync.Mutex
 	detectResult  = env.Result{Message: "Searching for Conda & Open WebUI..."}
-	previewStep   int // 0=off, 1=no conda, 2=conda found / no openwebui env
 	showingLog    bool
 )
 
@@ -121,7 +120,7 @@ func hitTestButton(clientW, clientH, x, y int32) int {
 			return btnSettings
 		}
 		detectMu.Lock()
-		ready := detectResult.Ready && previewStep == 0
+		ready := detectResult.Ready
 		detectMu.Unlock()
 		if ready {
 			sr := buttonRect(clientW, clientH, btnStart)
@@ -255,7 +254,7 @@ func paintWindow(hwnd uintptr) {
 
 		if settingsOpen {
 			drawSettingsOverlay(hdc, w, h)
-		} else if res.Ready && previewStep == 0 {
+		} else if res.Ready {
 			sr := buttonRect(w, h, btnStart)
 			btnColor := theme.Blue
 			if pressedBtn == btnStart && hoveredBtn == btnStart {
@@ -282,21 +281,12 @@ func paintWindow(hwnd uintptr) {
 				procSelectObject.Call(hdc, oldF)
 			}
 		} else {
-			hasConda := res.ActivateBat != "" && previewStep != 1
-			if previewStep == 2 {
-				hasConda = true
-			}
+			hasConda := res.ActivateBat != ""
 			msgText := res.Message
 			leftLabel := "Browse..."
 			rightLabel := "Install Open WebUI"
-			if previewStep == 2 {
-				msgText = "Preview: Conda detected! Now choose a folder to set up Open WebUI."
-			} else if !hasConda {
-				if previewStep == 1 {
-					msgText = "Preview: Conda is not installed. Install Miniconda first, then click Re-check."
-				} else {
-					msgText = "Conda is not installed. Please install Miniconda first, then restart the app."
-				}
+			if !hasConda {
+				msgText = "Conda is not installed. Please install Miniconda first, then restart the app."
 				leftLabel = "Download Miniconda"
 				rightLabel = "Re-check"
 			}
@@ -478,7 +468,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		ready := detectResult.Ready
 		detectMu.Unlock()
 		invalidateAll(hwnd)
-		if ready && config.GetSettings().AutoStart && !consoleMode && !webMode && previewStep == 0 {
+		if ready && config.GetSettings().AutoStart && !consoleMode && !webMode {
 			startServerUI()
 		}
 		return 0
@@ -518,15 +508,6 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		ctrlDown := int16(ctrlState) < 0
 		if wParam == vkF && ctrlDown {
 			showControlMenu(hwnd)
-			return 0
-		}
-		if wParam == vkL && ctrlDown && !consoleMode && !webMode {
-			if previewStep == 0 {
-				previewStep = 1
-			} else {
-				previewStep = 0
-			}
-			invalidateAll(hwnd)
 			return 0
 		}
 		if wParam == vkOem3 && ctrlDown {
@@ -694,7 +675,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				toggleSettingsOverlay(hwnd)
 			case btnBrowse:
 				detectMu.Lock()
-				hasConda := (detectResult.ActivateBat != "" && previewStep != 1) || previewStep == 2
+				hasConda := detectResult.ActivateBat != ""
 				detectMu.Unlock()
 				if !hasConda {
 					openExternalURL("https://docs.anaconda.com/miniconda/")
@@ -702,29 +683,13 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				}
 				if dir := browseFolder(hwnd, "Select your Open WebUI Conda environment folder"); dir != "" {
 					config.UpdateSettings(func(s *config.AppSettings) { s.CustomEnvPath = dir })
-					if previewStep == 0 {
-						detectMu.Lock()
-						detectResult.EnvPath = dir
-						detectResult.Ready = detectResult.ActivateBat != ""
-						detectMu.Unlock()
-					} else {
-						previewStep = 0
-					}
+					detectMu.Lock()
+					detectResult.EnvPath = dir
+					detectResult.Ready = detectResult.ActivateBat != ""
+					detectMu.Unlock()
 					invalidateAll(hwnd)
 				}
 			case btnInstall:
-				if previewStep == 1 {
-					// Advance preview to step 2 (Conda detected -> setup Open WebUI)
-					previewStep = 2
-					invalidateAll(hwnd)
-					return 0
-				}
-				if previewStep == 2 {
-					// Exit preview back to real detected state
-					previewStep = 0
-					invalidateAll(hwnd)
-					return 0
-				}
 				detectMu.Lock()
 				res := detectResult
 				detectMu.Unlock()
