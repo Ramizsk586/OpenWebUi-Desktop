@@ -57,12 +57,14 @@ func saveWinState(hwnd uintptr) {
 	if ret, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp))); ret == 0 {
 		return
 	}
+	maximized := wp.showCmd == swShowMaximized ||
+		(wp.showCmd == swShowMinimized && (wp.flags&wpfRestoreToMaximized) != 0)
 	config.SaveWindowState(config.WindowState{
 		X:         wp.rcNormalPosition.left,
 		Y:         wp.rcNormalPosition.top,
 		Width:     wp.rcNormalPosition.right - wp.rcNormalPosition.left,
 		Height:    wp.rcNormalPosition.bottom - wp.rcNormalPosition.top,
-		Maximized: wp.showCmd == swShowMaximized,
+		Maximized: maximized,
 	})
 }
 
@@ -160,6 +162,7 @@ func toggleConsoleView(hwnd uintptr) {
 
 func stopServerAndReset(hwnd uintptr) {
 	server.Stop()
+	clearPendingLogs()
 	if webHostHwnd != 0 {
 		procDestroyWindow.Call(webHostHwnd)
 		webHostHwnd = 0
@@ -172,8 +175,10 @@ func stopServerAndReset(hwnd uintptr) {
 		consoleHwnd = 0
 	}
 	consoleMode = false
+	hoveredBtn = btnNone
+	pressedBtn = btnNone
 	urlMu.Lock()
-	currentURL = "localhost:8080"
+	currentURL = formatDisplayURL(server.URL())
 	urlMu.Unlock()
 	invalidateAll(hwnd)
 }
@@ -187,7 +192,9 @@ func showControlMenu(hwnd uintptr) {
 		webView.Eval(`if (window.__openWebUiShowCtrlModal) window.__openWebUiShowCtrlModal();`)
 		return
 	}
-	stopServerAndReset(hwnd)
+	if consoleMode {
+		stopServerAndReset(hwnd)
+	}
 }
 
 func startServerUI() {
@@ -197,7 +204,15 @@ func startServerUI() {
 	if !res.Ready {
 		return
 	}
+	settingsOpen = false
+	hoverSetting = -1
+	hoveredBtn = btnNone
+	pressedBtn = btnNone
 	consoleMode = true
+	clearPendingLogs()
+	urlMu.Lock()
+	currentURL = formatDisplayURL(server.URL())
+	urlMu.Unlock()
 	createConsole(mainHwnd)
 	invalidateAll(mainHwnd)
 	server.Start(res.ActivateBat, res.EnvPath, enqueueLog, func() {
@@ -209,13 +224,36 @@ func startServerUI() {
 
 func paintWindow(hwnd uintptr) {
 	var ps paintStruct
-	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	screenHDC, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 	defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 
 	var cr rect
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
 	w := cr.right
 	h := cr.bottom
+	if w <= 0 || h <= 0 {
+		return
+	}
+
+	// Double-buffer into an off-screen DC to eliminate hover/resize flicker.
+	hdc := screenHDC
+	memDC, _, _ := procCreateCompatibleDC.Call(screenHDC)
+	var memBmp, oldBmp uintptr
+	if memDC != 0 {
+		memBmp, _, _ = procCreateCompatibleBitmap.Call(screenHDC, uintptr(w), uintptr(h))
+		if memBmp != 0 {
+			oldBmp, _, _ = procSelectObject.Call(memDC, memBmp)
+			hdc = memDC
+			defer func() {
+				procBitBlt.Call(screenHDC, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, srccopy)
+				procSelectObject.Call(memDC, oldBmp)
+				procDeleteObject.Call(memBmp)
+				procDeleteDC.Call(memDC)
+			}()
+		} else {
+			procDeleteDC.Call(memDC)
+		}
+	}
 
 	bodyRect := rect{left: 0, top: titleBarHeight, right: w, bottom: h}
 	if consoleMode {
@@ -225,15 +263,7 @@ func paintWindow(hwnd uintptr) {
 
 		gr := buttonRect(w, h, btnSettings)
 		if hoveredBtn == btnSettings {
-			hBrush, _, _ := procCreateSolidBrush.Call(uintptr(theme.BtnHover))
-			hPen, _, _ := procCreatePen.Call(psSolid, 1, uintptr(theme.BorderStrong))
-			ob, _, _ := procSelectObject.Call(hdc, hBrush)
-			op, _, _ := procSelectObject.Call(hdc, hPen)
-			procRoundRect.Call(hdc, uintptr(gr.left), uintptr(gr.top), uintptr(gr.right), uintptr(gr.bottom), 8, 8)
-			procSelectObject.Call(hdc, ob)
-			procSelectObject.Call(hdc, op)
-			procDeleteObject.Call(hBrush)
-			procDeleteObject.Call(hPen)
+			drawRoundBox(hdc, gr, 8, theme.BtnHover, theme.BorderStrong)
 		}
 		procSetBkMode.Call(hdc, transparentBk)
 		gearColor := theme.TextMuted
@@ -262,15 +292,7 @@ func paintWindow(hwnd uintptr) {
 			} else if hoveredBtn == btnStart {
 				btnColor = theme.BlueHover
 			}
-			sb, _, _ := procCreateSolidBrush.Call(uintptr(btnColor))
-			sp, _, _ := procCreatePen.Call(psSolid, 1, uintptr(btnColor))
-			ob, _, _ := procSelectObject.Call(hdc, sb)
-			op, _, _ := procSelectObject.Call(hdc, sp)
-			procRoundRect.Call(hdc, uintptr(sr.left), uintptr(sr.top), uintptr(sr.right), uintptr(sr.bottom), 12, 12)
-			procSelectObject.Call(hdc, ob)
-			procSelectObject.Call(hdc, op)
-			procDeleteObject.Call(sb)
-			procDeleteObject.Call(sp)
+			drawRoundBox(hdc, sr, 12, btnColor, btnColor)
 
 			procSetBkMode.Call(hdc, transparentBk)
 			procSetTextColor.Call(hdc, uintptr(theme.White))
@@ -300,29 +322,16 @@ func paintWindow(hwnd uintptr) {
 				procSelectObject.Call(hdc, oldF)
 			}
 			drawSetupBtn := func(r rect, label string, primary, hovered bool) {
-				bg := theme.Input
-				border := theme.BorderStrong
-				fg := theme.TextBright
+				bg, border, fg := theme.Input, theme.BorderStrong, theme.TextBright
 				if primary {
-					bg = theme.Blue
-					border = theme.Blue
-					fg = theme.White
+					bg, border, fg = theme.Blue, theme.Blue, theme.White
 					if hovered {
-						bg = theme.BlueHover
-						border = theme.BlueHover
+						bg, border = theme.BlueHover, theme.BlueHover
 					}
 				} else if hovered {
 					bg = theme.BtnHover
 				}
-				bb, _, _ := procCreateSolidBrush.Call(uintptr(bg))
-				bp, _, _ := procCreatePen.Call(psSolid, 1, uintptr(border))
-				ob, _, _ := procSelectObject.Call(hdc, bb)
-				op, _, _ := procSelectObject.Call(hdc, bp)
-				procRoundRect.Call(hdc, uintptr(r.left), uintptr(r.top), uintptr(r.right), uintptr(r.bottom), 10, 10)
-				procSelectObject.Call(hdc, ob)
-				procSelectObject.Call(hdc, op)
-				procDeleteObject.Call(bb)
-				procDeleteObject.Call(bp)
+				drawRoundBox(hdc, r, 10, bg, border)
 				procSetTextColor.Call(hdc, uintptr(fg))
 				if titleFont != 0 {
 					oldF, _, _ := procSelectObject.Call(hdc, titleFont)
@@ -341,9 +350,9 @@ func paintWindow(hwnd uintptr) {
 
 	procSetBkMode.Call(hdc, transparentBk)
 	procSetTextColor.Call(hdc, uintptr(theme.Text))
+	var oldFont uintptr
 	if titleFont != 0 {
-		oldFont, _, _ := procSelectObject.Call(hdc, titleFont)
-		defer procSelectObject.Call(hdc, oldFont)
+		oldFont, _, _ = procSelectObject.Call(hdc, titleFont)
 	}
 
 	textLeft := int32(14)
@@ -352,10 +361,12 @@ func paintWindow(hwnd uintptr) {
 		textLeft = 34
 	}
 	title, _ := syscall.UTF16PtrFromString("OpenWebUi")
-	textRect := rect{left: textLeft, top: 0, right: textLeft + 84, bottom: titleBarHeight}
+	measureRect := rect{left: textLeft, top: 0, right: textLeft + 160, bottom: titleBarHeight}
+	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(title)), ^uintptr(0), uintptr(unsafe.Pointer(&measureRect)), dtLeft|dtVCenter|dtSingleLine|dtCalcRect)
+	textRect := rect{left: textLeft, top: 0, right: measureRect.right + 2, bottom: titleBarHeight}
 	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(title)), ^uintptr(0), uintptr(unsafe.Pointer(&textRect)), dtLeft|dtVCenter|dtSingleLine)
 
-	// Server status indicator dot (green=running, yellow=starting, gray=stopped)
+	// Server status indicator dot placed dynamically after the title text
 	dotColor := theme.TextMuted
 	if webMode {
 		dotColor = theme.Green
@@ -366,7 +377,7 @@ func paintWindow(hwnd uintptr) {
 	dp, _, _ := procCreatePen.Call(psSolid, 1, uintptr(dotColor))
 	odb, _, _ := procSelectObject.Call(hdc, db)
 	odp, _, _ := procSelectObject.Call(hdc, dp)
-	dotX := textLeft + 82
+	dotX := textRect.right + 8
 	dotY := int32((titleBarHeight - 8) / 2)
 	procEllipse.Call(hdc, uintptr(dotX), uintptr(dotY), uintptr(dotX+8), uintptr(dotY+8))
 	procSelectObject.Call(hdc, odb)
@@ -386,15 +397,7 @@ func paintWindow(hwnd uintptr) {
 		py := int32((titleBarHeight - 22) / 2)
 		pr := rect{left: px, top: py, right: px + pillW, bottom: py + 22}
 
-		pb, _, _ := procCreateSolidBrush.Call(uintptr(theme.Input))
-		pp, _, _ := procCreatePen.Call(psSolid, 1, uintptr(theme.BorderStrong))
-		ob, _, _ := procSelectObject.Call(hdc, pb)
-		op, _, _ := procSelectObject.Call(hdc, pp)
-		procRoundRect.Call(hdc, uintptr(pr.left), uintptr(pr.top), uintptr(pr.right), uintptr(pr.bottom), 8, 8)
-		procSelectObject.Call(hdc, ob)
-		procSelectObject.Call(hdc, op)
-		procDeleteObject.Call(pb)
-		procDeleteObject.Call(pp)
+		drawRoundBox(hdc, pr, 8, theme.Input, theme.BorderStrong)
 
 		urlMu.Lock()
 		uText := currentURL
@@ -402,6 +405,10 @@ func paintWindow(hwnd uintptr) {
 		procSetTextColor.Call(hdc, uintptr(theme.TextMuted))
 		uPtr, _ := syscall.UTF16PtrFromString(uText)
 		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(uPtr)), ^uintptr(0), uintptr(unsafe.Pointer(&pr)), dtCenter|dtVCenter|dtSingleLine)
+	}
+
+	if titleFont != 0 {
+		procSelectObject.Call(hdc, oldFont)
 	}
 
 	if hoveredBtn == btnMin {
@@ -612,11 +619,19 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 
+	case wmGetMinMaxInfo:
+		mmi := (*minMaxInfo)(unsafe.Pointer(lParam))
+		mmi.ptMinTrackSize.x = minTrackWidth
+		mmi.ptMinTrackSize.y = minTrackHeight
+		return 0
+
 	case wmMouseLeave:
 		trackingLeave = false
 		pressedBtn = btnNone
-		if hoveredBtn != btnNone {
-			hoveredBtn = btnNone
+		changed := hoveredBtn != btnNone || hoverSetting != -1
+		hoveredBtn = btnNone
+		hoverSetting = -1
+		if changed {
 			invalidateAll(hwnd)
 		}
 		return 0
@@ -682,11 +697,19 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 					return 0
 				}
 				if dir := browseFolder(hwnd, "Select your Open WebUI Conda environment folder"); dir != "" {
-					config.UpdateSettings(func(s *config.AppSettings) { s.CustomEnvPath = dir })
-					detectMu.Lock()
-					detectResult.EnvPath = dir
-					detectResult.Ready = detectResult.ActivateBat != ""
-					detectMu.Unlock()
+					resolved := env.ResolveOpenWebUIEnv(dir)
+					if resolved != "" {
+						config.UpdateSettings(func(s *config.AppSettings) { s.CustomEnvPath = resolved })
+						detectMu.Lock()
+						detectResult.EnvPath = resolved
+						detectResult.Ready = detectResult.ActivateBat != ""
+						detectResult.Message = ""
+						detectMu.Unlock()
+					} else {
+						detectMu.Lock()
+						detectResult.Message = "open-webui.exe was not found in that folder's Scripts directory."
+						detectMu.Unlock()
+					}
 					invalidateAll(hwnd)
 				}
 			case btnInstall:
@@ -696,7 +719,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				if res.ActivateBat == "" {
 					// Re-check for Conda & Open WebUI
 					go func() {
-						r := env.Detect()
+						r := env.Detect(config.GetSettings().CustomEnvPath)
 						detectMu.Lock()
 						detectResult = r
 						detectMu.Unlock()
@@ -708,10 +731,14 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				}
 				if dir := browseFolder(hwnd, "Choose folder to create the Open WebUI Conda environment"); dir != "" {
 					consoleMode = true
+					hoveredBtn = btnNone
+					pressedBtn = btnNone
+					clearPendingLogs()
 					createConsole(hwnd)
 					invalidateAll(hwnd)
 					server.InstallEnv(res.ActivateBat, dir, enqueueLog, func(ok bool) {
 						if ok {
+							config.UpdateSettings(func(s *config.AppSettings) { s.CustomEnvPath = dir })
 							detectMu.Lock()
 							detectResult.EnvPath = dir
 							detectResult.Ready = true
@@ -860,7 +887,7 @@ func Run() {
 	addTrayIcon(hwnd, appIcon)
 
 	go func() {
-		res := env.Detect()
+		res := env.Detect(config.GetSettings().CustomEnvPath)
 		detectMu.Lock()
 		detectResult = res
 		detectMu.Unlock()

@@ -51,18 +51,21 @@ func toggleSettingsOverlay(hwnd uintptr) {
 	invalidateAll(hwnd)
 }
 
+func drawRoundBox(hdc uintptr, r rect, radius int32, fillColor, borderColor uint32) {
+	b, _, _ := procCreateSolidBrush.Call(uintptr(fillColor))
+	p, _, _ := procCreatePen.Call(psSolid, 1, uintptr(borderColor))
+	ob, _, _ := procSelectObject.Call(hdc, b)
+	op, _, _ := procSelectObject.Call(hdc, p)
+	procRoundRect.Call(hdc, uintptr(r.left), uintptr(r.top), uintptr(r.right), uintptr(r.bottom), uintptr(radius), uintptr(radius))
+	procSelectObject.Call(hdc, ob)
+	procSelectObject.Call(hdc, op)
+	procDeleteObject.Call(b)
+	procDeleteObject.Call(p)
+}
+
 func drawSettingsOverlay(hdc uintptr, w, h int32) {
 	card := settingsCardRect(w, h)
-
-	cBrush, _, _ := procCreateSolidBrush.Call(uintptr(theme.Popup))
-	cPen, _, _ := procCreatePen.Call(psSolid, 1, uintptr(theme.BorderStrong))
-	oldB, _, _ := procSelectObject.Call(hdc, cBrush)
-	oldP, _, _ := procSelectObject.Call(hdc, cPen)
-	procRoundRect.Call(hdc, uintptr(card.left), uintptr(card.top), uintptr(card.right), uintptr(card.bottom), 14, 14)
-	procSelectObject.Call(hdc, oldB)
-	procSelectObject.Call(hdc, oldP)
-	procDeleteObject.Call(cBrush)
-	procDeleteObject.Call(cPen)
+	drawRoundBox(hdc, card, 14, theme.Popup, theme.BorderStrong)
 
 	procSetBkMode.Call(hdc, transparentBk)
 	procSetTextColor.Call(hdc, uintptr(theme.TextBright))
@@ -96,15 +99,7 @@ func drawSettingsOverlay(hdc uintptr, w, h int32) {
 	for i, item := range settingItems {
 		rr := settingsRowRect(card, i)
 		if hoverSetting == i {
-			hBrush, _, _ := procCreateSolidBrush.Call(uintptr(theme.BtnHover))
-			hPen, _, _ := procCreatePen.Call(psSolid, 1, uintptr(theme.BtnHover))
-			ob, _, _ := procSelectObject.Call(hdc, hBrush)
-			op, _, _ := procSelectObject.Call(hdc, hPen)
-			procRoundRect.Call(hdc, uintptr(rr.left), uintptr(rr.top), uintptr(rr.right), uintptr(rr.bottom), 8, 8)
-			procSelectObject.Call(hdc, ob)
-			procSelectObject.Call(hdc, op)
-			procDeleteObject.Call(hBrush)
-			procDeleteObject.Call(hPen)
+			drawRoundBox(hdc, rr, 8, theme.BtnHover, theme.BtnHover)
 		}
 
 		procSetTextColor.Call(hdc, uintptr(theme.Text))
@@ -123,20 +118,12 @@ func drawSettingsOverlay(hdc uintptr, w, h int32) {
 			thumbColor = theme.White
 			thumbX = tx + 21
 		}
-		tb, _, _ := procCreateSolidBrush.Call(uintptr(trackColor))
-		tp, _, _ := procCreatePen.Call(psSolid, 1, uintptr(trackColor))
-		ob, _, _ := procSelectObject.Call(hdc, tb)
-		op, _, _ := procSelectObject.Call(hdc, tp)
-		procRoundRect.Call(hdc, uintptr(tx), uintptr(ty), uintptr(tx+40), uintptr(ty+22), 22, 22)
-		procSelectObject.Call(hdc, ob)
-		procSelectObject.Call(hdc, op)
-		procDeleteObject.Call(tb)
-		procDeleteObject.Call(tp)
+		drawRoundBox(hdc, rect{left: tx, top: ty, right: tx + 40, bottom: ty + 22}, 22, trackColor, trackColor)
 
 		thb, _, _ := procCreateSolidBrush.Call(uintptr(thumbColor))
 		thp, _, _ := procCreatePen.Call(psSolid, 1, uintptr(thumbColor))
-		ob, _, _ = procSelectObject.Call(hdc, thb)
-		op, _, _ = procSelectObject.Call(hdc, thp)
+		ob, _, _ := procSelectObject.Call(hdc, thb)
+		op, _, _ := procSelectObject.Call(hdc, thp)
 		procEllipse.Call(hdc, uintptr(thumbX), uintptr(ty+3), uintptr(thumbX+16), uintptr(ty+19))
 		procSelectObject.Call(hdc, ob)
 		procSelectObject.Call(hdc, op)

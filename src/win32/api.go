@@ -13,16 +13,22 @@ const (
 
 	swHide          = 0
 	swShowNormal    = 1
+	swShowMinimized = 2
 	swShowMaximized = 3
 	swShow          = 5
 	swMinimize      = 6
 	swRestore       = 9
 
+	wpfRestoreToMaximized = 0x0002
+
+	wmNull           = 0x0000
 	wmDestroy        = 0x0002
 	wmSize           = 0x0005
+	wmSetRedraw      = 0x000B
 	wmPaint          = 0x000F
 	wmClose          = 0x0010
 	wmEraseBkgnd     = 0x0014
+	wmGetMinMaxInfo  = 0x0024
 	wmSetFont        = 0x0030
 	wmNCCalcSize     = 0x0083
 	wmNCHitTest      = 0x0084
@@ -39,12 +45,11 @@ const (
 	wmAppShowMenu    = wmApp + 3
 	wmAppURLChanged  = wmApp + 4
 	wmAppDetectDone  = wmApp + 6
-	wmAppStopServer = wmApp + 7
-	wmAppKillServer = wmApp + 8
-	wmAppRestart    = wmApp + 9
-	wmAppReload     = wmApp + 10
-	wmAppToggleLog  = wmApp + 11
-	wmAppTray       = wmApp + 13
+	wmAppStopServer  = wmApp + 7
+	wmAppKillServer  = wmApp + 8
+	wmAppRestart     = wmApp + 9
+	wmAppToggleLog   = wmApp + 11
+	wmAppTray        = wmApp + 13
 
 	emSetSel        = 0x00B1
 	emReplaceSel    = 0x00C2
@@ -82,13 +87,18 @@ const (
 	dtCenter     = 0x00000001
 	dtVCenter    = 0x00000004
 	dtSingleLine = 0x00000020
+	dtCalcRect   = 0x00000400
+
+	srccopy = 0x00CC0020
 
 	transparentBk = 1
 	fwNormal      = 400
 	fwMedium      = 500
 
 	vkF        = 0x46
-	vkL        = 0x4C
+	vkNumpad0  = 0x60
+	vkAdd      = 0x6B
+	vkSubtract = 0x6D
 	vkF5       = 0x74
 	vkOem3     = 0xC0
 	vkEscape   = 0x1B
@@ -99,8 +109,6 @@ const (
 
 	keyeventfKeyUp = 0x0002
 
-	menuIDStop     = 1001
-	menuIDKill     = 1002
 	menuIDTrayOpen = 1003
 	menuIDTrayStop = 1004
 	menuIDTrayExit = 1005
@@ -132,6 +140,8 @@ const (
 	consolePad      = 10
 	defaultWidth    = 1024
 	defaultHeight   = 720
+	minTrackWidth   = 360
+	minTrackHeight  = 260
 	startBtnW       = 160
 	startBtnH       = 44
 	settingsBtnSize = 34
@@ -206,10 +216,14 @@ var (
 	procSHGetPathFromIDListW          = shell32.NewProc("SHGetPathFromIDListW")
 	procCoTaskMemFree                 = ole32.NewProc("CoTaskMemFree")
 
-	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
-	procCreatePen        = gdi32.NewProc("CreatePen")
-	procCreateFontW      = gdi32.NewProc("CreateFontW")
-	procSelectObject     = gdi32.NewProc("SelectObject")
+	procCreateSolidBrush       = gdi32.NewProc("CreateSolidBrush")
+	procCreatePen              = gdi32.NewProc("CreatePen")
+	procCreateFontW            = gdi32.NewProc("CreateFontW")
+	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
+	procBitBlt                 = gdi32.NewProc("BitBlt")
+	procDeleteDC               = gdi32.NewProc("DeleteDC")
+	procSelectObject           = gdi32.NewProc("SelectObject")
 	procDeleteObject     = gdi32.NewProc("DeleteObject")
 	procSetBkMode        = gdi32.NewProc("SetBkMode")
 	procSetBkColor       = gdi32.NewProc("SetBkColor")
@@ -226,6 +240,14 @@ var (
 
 type point struct{ x, y int32 }
 type rect struct{ left, top, right, bottom int32 }
+
+type minMaxInfo struct {
+	ptReserved     point
+	ptMaxSize      point
+	ptMaxPosition  point
+	ptMinTrackSize point
+	ptMaxTrackSize point
+}
 
 type windowPlacement struct {
 	length           uint32

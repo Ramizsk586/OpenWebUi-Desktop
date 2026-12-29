@@ -17,8 +17,13 @@ import (
 	"openwebui-desktop/src/config"
 )
 
-const (
-	createNoWindow = 0x08000000
+const createNoWindow = 0x08000000
+
+var (
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	runGen uint64
+	stopCh chan struct{}
 )
 
 func URL() string {
@@ -33,10 +38,22 @@ func HealthURL() string {
 	return URL() + "/health"
 }
 
-var (
-	mu  sync.Mutex
-	cmd *exec.Cmd
-)
+func trimPath(p string) string {
+	return strings.TrimRight(strings.TrimSpace(p), `\/`)
+}
+
+// setEnv replaces an existing environment variable (case-insensitive on Windows) or appends it.
+func setEnv(env []string, key, value string) []string {
+	prefix := strings.ToUpper(key) + "="
+	entry := key + "=" + value
+	for i, e := range env {
+		if len(e) >= len(prefix) && strings.EqualFold(e[:len(prefix)], prefix) {
+			env[i] = entry
+			return env
+		}
+	}
+	return append(env, entry)
+}
 
 func pipeOutput(r io.Reader, onLog func(string)) {
 	scanner := bufio.NewScanner(r)
@@ -47,34 +64,182 @@ func pipeOutput(r io.Reader, onLog func(string)) {
 	}
 }
 
-func waitForReady(onLog func(string), onReady func()) {
+func waitForReady(gen uint64, done <-chan struct{}, healthURL string, onLog func(string), onReady func()) {
 	client := &http.Client{Timeout: 2 * time.Second}
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
 	for {
-		time.Sleep(1 * time.Second)
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+
 		mu.Lock()
-		running := cmd != nil
+		active := cmd != nil && runGen == gen
 		mu.Unlock()
-		if !running {
+		if !active {
 			return
 		}
-		resp, err := client.Get(HealthURL())
+
+		resp, err := client.Get(healthURL)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				onLog("[OK] Server is ready! Opening Open WebUI...")
-				onReady()
+				mu.Lock()
+				stillActive := cmd != nil && runGen == gen
+				mu.Unlock()
+				if stillActive {
+					onLog("[OK] Server is ready! Opening Open WebUI...")
+					onReady()
+				}
 				return
 			}
 		}
 	}
 }
 
+func buildServerEnv(url string, onLog func(string)) []string {
+	env := setEnv(os.Environ(), "CORS_ALLOW_ORIGIN", url)
+	s := config.GetSettings()
+	var lowRamFlags []string
+
+	if s.LowRamThreads {
+		env = setEnv(env, "OMP_NUM_THREADS", "2")
+		env = setEnv(env, "MKL_NUM_THREADS", "2")
+		env = setEnv(env, "TOKENIZERS_PARALLELISM", "false")
+		lowRamFlags = append(lowRamFlags, "thread-limit")
+	}
+	if s.DisableLocalEmbed {
+		env = setEnv(env, "RAG_EMBEDDING_ENGINE", "openai")
+		lowRamFlags = append(lowRamFlags, "no-local-embed")
+	}
+	if s.DisableWebSearch {
+		env = setEnv(env, "ENABLE_RAG_WEB_SEARCH", "false")
+		lowRamFlags = append(lowRamFlags, "no-web-search")
+	}
+	if s.DisableImageGen {
+		env = setEnv(env, "ENABLE_IMAGE_GENERATION", "false")
+		lowRamFlags = append(lowRamFlags, "no-image-gen")
+	}
+	if s.DisableCommunity {
+		env = setEnv(env, "ENABLE_COMMUNITY_SHARING", "false")
+		lowRamFlags = append(lowRamFlags, "no-community-sharing")
+	}
+	if s.DisableArena {
+		env = setEnv(env, "ENABLE_EVALUATION_ARENA_MODELS", "false")
+		lowRamFlags = append(lowRamFlags, "no-arena")
+	}
+	if len(lowRamFlags) > 0 {
+		onLog("[INFO] Low-RAM options enabled: " + strings.Join(lowRamFlags, ", "))
+	}
+	return env
+}
+
+func runManaged(expectedGen uint64, c *exec.Cmd, onLog func(string), onStarted func(gen uint64, done <-chan struct{}), onExit func(err error, superseded bool)) {
+	stdout, err := c.StdoutPipe()
+	if err != nil {
+		onLog("[ERROR] Failed to open stdout pipe: " + err.Error())
+		onExit(err, false)
+		return
+	}
+	stderr, err := c.StderrPipe()
+	if err != nil {
+		onLog("[ERROR] Failed to open stderr pipe: " + err.Error())
+		onExit(err, false)
+		return
+	}
+
+	mu.Lock()
+	cancelled := runGen != expectedGen
+	mu.Unlock()
+	if cancelled {
+		onExit(nil, true)
+		return
+	}
+
+	if err := c.Start(); err != nil {
+		onLog("[ERROR] Failed to start process: " + err.Error())
+		onExit(err, false)
+		return
+	}
+
+	done := make(chan struct{})
+	mu.Lock()
+	if runGen != expectedGen {
+		mu.Unlock()
+		killProcessTree(c.Process.Pid)
+		_ = c.Wait()
+		onExit(nil, true)
+		return
+	}
+	if stopCh != nil {
+		close(stopCh)
+	}
+	cmd = c
+	stopCh = done
+	mu.Unlock()
+
+	if onStarted != nil {
+		onStarted(expectedGen, done)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		pipeOutput(stdout, onLog)
+	}()
+	go func() {
+		defer wg.Done()
+		pipeOutput(stderr, onLog)
+	}()
+
+	err = c.Wait()
+	wg.Wait()
+
+	mu.Lock()
+	superseded := runGen != expectedGen || cmd != c
+	if !superseded {
+		cmd = nil
+		if stopCh == done {
+			close(stopCh)
+			stopCh = nil
+		}
+	}
+	mu.Unlock()
+
+	onExit(err, superseded)
+}
+
+func reserveGen() uint64 {
+	mu.Lock()
+	defer mu.Unlock()
+	runGen++
+	return runGen
+}
+
+func killProcessTree(pid int) {
+	killCmd := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+	killCmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
+	_ = killCmd.Run()
+}
+
 func Start(activateBat, envPath string, onLog func(string), onReady func()) {
+	activateBat = trimPath(activateBat)
+	envPath = trimPath(envPath)
 	url := URL()
+	healthURL := HealthURL()
 	port := config.GetSettings().Port
 	if port <= 0 || port > 65535 {
 		port = 8080
 	}
+	gen := reserveGen()
+
 	onLog("[INFO] Activating Conda environment: " + envPath)
 	onLog("[INFO] Starting Open WebUI server (" + url + ")...")
 
@@ -86,94 +251,40 @@ func Start(activateBat, envPath string, onLog func(string), onReady func()) {
 
 		c := exec.Command("cmd.exe")
 		c.Dir = homeDir
-		env := append(os.Environ(), "CORS_ALLOW_ORIGIN="+url)
-
-		s := config.GetSettings()
-		var lowRamFlags []string
-		if s.LowRamThreads {
-			env = append(env, "OMP_NUM_THREADS=2", "MKL_NUM_THREADS=2", "TOKENIZERS_PARALLELISM=false")
-			lowRamFlags = append(lowRamFlags, "thread-limit")
-		}
-		if s.DisableLocalEmbed {
-			env = append(env, "RAG_EMBEDDING_ENGINE=openai")
-			lowRamFlags = append(lowRamFlags, "no-local-embed")
-		}
-		if s.DisableWebSearch {
-			env = append(env, "ENABLE_RAG_WEB_SEARCH=false")
-			lowRamFlags = append(lowRamFlags, "no-web-search")
-		}
-		if s.DisableImageGen {
-			env = append(env, "ENABLE_IMAGE_GENERATION=false")
-			lowRamFlags = append(lowRamFlags, "no-image-gen")
-		}
-		if s.DisableCommunity {
-			env = append(env, "ENABLE_COMMUNITY_SHARING=false")
-			lowRamFlags = append(lowRamFlags, "no-community-sharing")
-		}
-		if s.DisableArena {
-			env = append(env, "ENABLE_EVALUATION_ARENA_MODELS=false")
-			lowRamFlags = append(lowRamFlags, "no-arena")
-		}
-		if len(lowRamFlags) > 0 {
-			onLog("[INFO] Low-RAM options enabled: " + strings.Join(lowRamFlags, ", "))
-		}
-
-		c.Env = env
+		c.Env = buildServerEnv(url, onLog)
 		c.SysProcAttr = &syscall.SysProcAttr{
 			HideWindow:    true,
 			CreationFlags: createNoWindow,
 			CmdLine:       fmt.Sprintf(`cmd.exe /C "call "%s" "%s" && open-webui serve --port %d"`, activateBat, envPath, port),
 		}
 
-		stdout, err := c.StdoutPipe()
-		if err != nil {
-			onLog("[ERROR] Failed to open stdout pipe: " + err.Error())
-			return
-		}
-		stderr, err := c.StderrPipe()
-		if err != nil {
-			onLog("[ERROR] Failed to open stderr pipe: " + err.Error())
-			return
-		}
-		if err := c.Start(); err != nil {
-			onLog("[ERROR] Failed to start server: " + err.Error())
-			return
-		}
-
-		mu.Lock()
-		cmd = c
-		mu.Unlock()
-
-		go waitForReady(onLog, onReady)
-
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			pipeOutput(stdout, onLog)
-		}()
-		go func() {
-			defer wg.Done()
-			pipeOutput(stderr, onLog)
-		}()
-
-		err = c.Wait()
-		wg.Wait()
-
-		mu.Lock()
-		cmd = nil
-		mu.Unlock()
-
-		if err != nil {
-			onLog("[INFO] Open WebUI stopped (" + err.Error() + "). Conda environment deactivated.")
-		} else {
-			onLog("[INFO] Open WebUI stopped. Conda environment deactivated.")
-		}
+		runManaged(
+			gen,
+			c,
+			onLog,
+			func(gen uint64, done <-chan struct{}) {
+				go waitForReady(gen, done, healthURL, onLog, onReady)
+			},
+			func(err error, superseded bool) {
+				if superseded {
+					return
+				}
+				if err != nil {
+					onLog("[INFO] Open WebUI stopped (" + err.Error() + "). Conda environment deactivated.")
+				} else {
+					onLog("[INFO] Open WebUI stopped. Conda environment deactivated.")
+				}
+			},
+		)
 	}()
 }
 
 func InstallEnv(activateBat, targetEnv string, onLog func(string), onDone func(bool)) {
+	activateBat = trimPath(activateBat)
+	targetEnv = trimPath(targetEnv)
+	gen := reserveGen()
 	onLog("[INFO] Creating Conda environment (Python 3.11 via conda-forge): " + targetEnv)
+
 	go func() {
 		condaRoot := filepath.Clean(filepath.Join(filepath.Dir(activateBat), ".."))
 		condaExe := filepath.Join(condaRoot, "Scripts", "conda.exe")
@@ -185,47 +296,24 @@ func InstallEnv(activateBat, targetEnv string, onLog func(string), onDone func(b
 			CmdLine:       fmt.Sprintf(`cmd.exe /C ""%s" create --prefix "%s" --override-channels -c conda-forge python=3.11 -y && call "%s" "%s" && pip install open-webui"`, condaExe, targetEnv, activateBat, targetEnv),
 		}
 
-		stdout, err := c.StdoutPipe()
-		if err != nil {
-			onLog("[ERROR] Failed to open stdout pipe: " + err.Error())
-			onDone(false)
-			return
-		}
-		stderr, err := c.StderrPipe()
-		if err != nil {
-			onLog("[ERROR] Failed to open stderr pipe: " + err.Error())
-			onDone(false)
-			return
-		}
-		if err := c.Start(); err != nil {
-			onLog("[ERROR] Failed to start installer: " + err.Error())
-			onDone(false)
-			return
-		}
-
-		mu.Lock()
-		cmd = c
-		mu.Unlock()
-
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); pipeOutput(stdout, onLog) }()
-		go func() { defer wg.Done(); pipeOutput(stderr, onLog) }()
-
-		err = c.Wait()
-		wg.Wait()
-
-		mu.Lock()
-		cmd = nil
-		mu.Unlock()
-
-		if err != nil {
-			onLog("[ERROR] Installation failed: " + err.Error())
-			onDone(false)
-			return
-		}
-		onLog("[OK] Open WebUI installed successfully in " + targetEnv)
-		onDone(true)
+		runManaged(
+			gen,
+			c,
+			onLog,
+			nil,
+			func(err error, superseded bool) {
+				if superseded {
+					return
+				}
+				if err != nil {
+					onLog("[ERROR] Installation failed: " + err.Error())
+					onDone(false)
+					return
+				}
+				onLog("[OK] Open WebUI installed successfully in " + targetEnv)
+				onDone(true)
+			},
+		)
 	}()
 }
 
@@ -233,15 +321,15 @@ func Stop() {
 	mu.Lock()
 	c := cmd
 	cmd = nil
+	if stopCh != nil {
+		close(stopCh)
+		stopCh = nil
+	}
+	runGen++
 	mu.Unlock()
 
 	if c == nil || c.Process == nil {
 		return
 	}
-	killCmd := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(c.Process.Pid))
-	killCmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow,
-	}
-	_ = killCmd.Run()
+	killProcessTree(c.Process.Pid)
 }

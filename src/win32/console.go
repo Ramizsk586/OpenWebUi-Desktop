@@ -25,6 +25,12 @@ func enqueueLog(line string) {
 	}
 }
 
+func clearPendingLogs() {
+	logMu.Lock()
+	logQueue = nil
+	logMu.Unlock()
+}
+
 func lineColor(line string) uint32 {
 	upper := strings.ToUpper(line)
 	switch {
@@ -54,21 +60,49 @@ func flushLogs() {
 	logQueue = nil
 	logMu.Unlock()
 
+	batchRedraw := len(lines) > 3
+	if batchRedraw {
+		procSendMessageW.Call(consoleHwnd, wmSetRedraw, 0, 0)
+	}
+
 	var cf charFormat2W
 	cf.cbSize = uint32(unsafe.Sizeof(cf))
 	cf.dwMask = cfmColor
 
-	for _, line := range lines {
-		cf.crTextColor = lineColor(line)
-		utf16, err := syscall.UTF16PtrFromString(line + "\r\n")
-		if err != nil {
-			continue
+	// Coalesce consecutive lines sharing the same color to cut SendMessage overhead.
+	var sb strings.Builder
+	var curColor uint32
+	flushChunk := func() {
+		if sb.Len() == 0 {
+			return
 		}
-		procSendMessageW.Call(consoleHwnd, emSetSel, ^uintptr(0), ^uintptr(0))
-		procSendMessageW.Call(consoleHwnd, emSetCharFormat, scfSelection, uintptr(unsafe.Pointer(&cf)))
-		procSendMessageW.Call(consoleHwnd, emReplaceSel, 0, uintptr(unsafe.Pointer(utf16)))
+		cf.crTextColor = curColor
+		if utf16, err := syscall.UTF16PtrFromString(sb.String()); err == nil {
+			procSendMessageW.Call(consoleHwnd, emSetSel, ^uintptr(0), ^uintptr(0))
+			procSendMessageW.Call(consoleHwnd, emSetCharFormat, scfSelection, uintptr(unsafe.Pointer(&cf)))
+			procSendMessageW.Call(consoleHwnd, emReplaceSel, 0, uintptr(unsafe.Pointer(utf16)))
+		}
+		sb.Reset()
 	}
+
+	for i, line := range lines {
+		c := lineColor(line)
+		if i == 0 {
+			curColor = c
+		} else if c != curColor {
+			flushChunk()
+			curColor = c
+		}
+		sb.WriteString(line)
+		sb.WriteString("\r\n")
+	}
+	flushChunk()
+
 	procSendMessageW.Call(consoleHwnd, emScrollCaret, 0, 0)
+	if batchRedraw {
+		procSendMessageW.Call(consoleHwnd, wmSetRedraw, 1, 0)
+		procInvalidateRect.Call(consoleHwnd, 0, 1)
+	}
 }
 
 func createConsole(hwnd uintptr) {

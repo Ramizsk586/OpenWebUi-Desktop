@@ -1,12 +1,8 @@
 package config
 
-import (
-	"bytes"
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"sync"
-)
+import "sync"
+
+const settingsFileName = "settings.json"
 
 type AppSettings struct {
 	LowRamThreads     bool   `json:"low_ram_threads"`
@@ -30,28 +26,18 @@ var (
 	}
 )
 
-func settingsFilePath() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return filepath.Join("config", "settings.json")
-	}
-	dir := filepath.Join(filepath.Dir(exe), "config")
-	_ = os.MkdirAll(dir, 0755)
-	return filepath.Join(dir, "settings.json")
-}
-
 func LoadSettings() {
-	data, err := os.ReadFile(settingsFilePath())
-	if err != nil {
-		return
-	}
-	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var s AppSettings
-	if err := json.Unmarshal(data, &s); err != nil {
+	if !readJSON(settingsFileName, &s) {
 		return
 	}
 	if s.Port <= 0 || s.Port > 65535 {
 		s.Port = 8080
+	}
+	if s.ZoomSteps > 10 {
+		s.ZoomSteps = 10
+	} else if s.ZoomSteps < -5 {
+		s.ZoomSteps = -5
 	}
 	settingsMu.Lock()
 	Current = s
@@ -69,18 +55,5 @@ func UpdateSettings(fn func(*AppSettings)) {
 	fn(&Current)
 	s := Current
 	settingsMu.Unlock()
-	saveSettings(s)
-}
-
-func saveSettings(s AppSettings) {
-	data, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return
-	}
-	path := settingsFilePath()
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, path)
+	writeJSONAtomic(settingsFileName, s)
 }

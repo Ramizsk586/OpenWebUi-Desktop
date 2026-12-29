@@ -15,12 +15,13 @@ import (
 )
 
 var (
-	webHostHwnd  uintptr
-	webView      *edge.Chromium
-	webMode      bool
-	zoomRestored bool
-	currentURL   = "localhost:8080"
-	urlMu        sync.Mutex
+	webHostHwnd   uintptr
+	webView       *edge.Chromium
+	webMode       bool
+	zoomRestored  bool
+	syntheticZoom bool
+	currentURL    = "localhost:8080"
+	urlMu         sync.Mutex
 )
 
 func formatDisplayURL(raw string) string {
@@ -28,7 +29,7 @@ func formatDisplayURL(raw string) string {
 	s = strings.TrimPrefix(s, "https://")
 	s = strings.TrimRight(s, "/")
 	if s == "" {
-		return "localhost:8080"
+		return strings.TrimPrefix(server.URL(), "http://")
 	}
 	return s
 }
@@ -37,10 +38,12 @@ func sendCtrlKey(vk uintptr) {
 	if webView != nil {
 		webView.Focus()
 	}
+	syntheticZoom = true
 	procKeybdEvent.Call(vkControl, 0, 0, 0)
 	procKeybdEvent.Call(vk, 0, 0, 0)
 	procKeybdEvent.Call(vk, 0, keyeventfKeyUp, 0)
 	procKeybdEvent.Call(vkControl, 0, keyeventfKeyUp, 0)
+	syntheticZoom = false
 }
 
 func layoutWebView(hwnd uintptr) {
@@ -154,6 +157,8 @@ func showWebUI(hwnd uintptr) {
 	}
 	if !wv.Embed(webHostHwnd) {
 		enqueueLog("[ERROR] Failed to initialize WebView2 runtime.")
+		procDestroyWindow.Call(webHostHwnd)
+		webHostHwnd = 0
 		if consoleHwnd != 0 {
 			procShowWindow.Call(consoleHwnd, swShow)
 		}
@@ -170,12 +175,12 @@ func showWebUI(hwnd uintptr) {
 	webView.MessageCallback = func(msg string) {
 		switch msg {
 		case "act:zoom_in":
-			sendCtrlKey(vkOemPlus)
 			changeZoom(1)
+			sendCtrlKey(vkOemPlus)
 			return
 		case "act:zoom_out":
-			sendCtrlKey(vkOemMinus)
 			changeZoom(-1)
+			sendCtrlKey(vkOemMinus)
 			return
 		case "act:devtools":
 			webView.Focus()
@@ -234,17 +239,18 @@ func showWebUI(hwnd uintptr) {
 	webView.AcceleratorKeyCallback = func(vkey uint) bool {
 		ctrlState, _, _ := procGetKeyState.Call(vkControl)
 		ctrlDown := int16(ctrlState) < 0
-		if ctrlDown && vkey == vkOemPlus {
-			changeZoom(1)
-			return false
-		}
-		if ctrlDown && vkey == vkOemMinus {
-			changeZoom(-1)
-			return false
-		}
-		if ctrlDown && vkey == '0' {
-			changeZoom(0)
-			return false
+		if ctrlDown && !syntheticZoom {
+			switch vkey {
+			case vkOemPlus, vkAdd:
+				changeZoom(1)
+				return false
+			case vkOemMinus, vkSubtract:
+				changeZoom(-1)
+				return false
+			case '0', vkNumpad0:
+				changeZoom(0)
+				return false
+			}
 		}
 		if vkey == vkF && ctrlDown {
 			if mainHwnd != 0 {
@@ -278,6 +284,8 @@ func showWebUI(hwnd uintptr) {
 		var origReplace = history.replaceState;
 		history.replaceState = function() { origReplace.apply(this, arguments); setTimeout(report, 0); };
 		window.addEventListener('popstate', report);
+		window.addEventListener('hashchange', report);
+		window.addEventListener('DOMContentLoaded', report);
 		window.addEventListener('load', report);
 		var menuEl = null;
 		function hideMenu() {
@@ -379,6 +387,7 @@ func showWebUI(hwnd uintptr) {
 			document.body.appendChild(ctrlBackdrop);
 		};
 		window.addEventListener('click', function(e) {
+			setTimeout(report, 80);
 			var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
 			if (!a) return;
 			try {
@@ -391,11 +400,15 @@ func showWebUI(hwnd uintptr) {
 			} catch (_) {}
 		}, true);
 		window.addEventListener('resize', hideMenu);
-		setInterval(report, 400);
+		report();
 	})();`)
 
 	webView.Resize()
 	webView.Show()
-	webView.Navigate(server.URL())
+	url := server.URL()
+	urlMu.Lock()
+	currentURL = formatDisplayURL(url)
+	urlMu.Unlock()
+	webView.Navigate(url)
 	invalidateAll(hwnd)
 }

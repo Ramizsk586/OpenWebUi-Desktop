@@ -67,6 +67,7 @@ func showTrayMenu(hwnd uintptr) {
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	procSetForegroundWindow.Call(hwnd)
 	cmd, _, _ := procTrackPopupMenu.Call(menu, tpmRightButton|tpmReturnCmd, uintptr(pt.x), uintptr(pt.y), 0, hwnd, 0)
+	procPostMessageW.Call(hwnd, wmNull, 0, 0)
 	switch cmd {
 	case menuIDTrayOpen:
 		procShowWindow.Call(hwnd, swRestore)

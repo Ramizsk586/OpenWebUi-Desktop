@@ -16,6 +16,8 @@ type browseInfoW struct {
 	iImage         int32
 }
 
+var instanceMutex uintptr
+
 func acquireSingleInstance() bool {
 	name, _ := syscall.UTF16PtrFromString("Global\\OpenWebUiDesktopSingleInstance")
 	h, _, _ := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(name)))
@@ -29,6 +31,7 @@ func acquireSingleInstance() bool {
 		}
 		return false
 	}
+	instanceMutex = h
 	return true
 }
 
