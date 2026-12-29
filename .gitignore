@@ -1,0 +1,8 @@
+# Build outputs & runtime data
+dist/
+*.exe
+*.tmp
+.webui_secret_key
+
+# Temporary root icon resource copied during build (source is in assets/)
+/app.syso
