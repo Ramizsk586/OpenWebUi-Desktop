@@ -114,6 +114,30 @@ func paintServerTab(hdc uintptr, hwnd uintptr, w, h int32, snap router.Snapshot)
 	registerHit("rt_mode", mdR, func() { routerMgr.ToggleSticky() })
 	sx -= 102
 
+	// Compact port stepper (- / 20128 / +) for changing the built-in router port.
+	pIncR := rect{left: sx - 24, top: stripR.top + 5, right: sx, bottom: stripR.bottom - 5}
+	pValR := rect{left: sx - 78, top: stripR.top + 5, right: sx - 26, bottom: stripR.bottom - 5}
+	pDecR := rect{left: sx - 104, top: stripR.top + 5, right: sx - 80, bottom: stripR.bottom - 5}
+	addLocalAIButton(hdc, "rt_port_dec", pDecR, "-", false, false, false, titleFont)
+	drawRoundBox(hdc, pValR, 6, theme.Input, theme.BorderStrong)
+	drawTextAt(hdc, fmt.Sprintf("%d", snap.Port), pValR, theme.TextBright, titleFont, dtCenter|dtVCenter|dtSingleLine)
+	addLocalAIButton(hdc, "rt_port_inc", pIncR, "+", false, false, false, titleFont)
+	registerHit("rt_port_dec", pDecR, func() {
+		if snap.Status == router.StatusRunning {
+			routerMgr.SetStatusMsg("Stop Server first to change the port.")
+			return
+		}
+		routerMgr.SetPort(snap.Port - 1)
+	})
+	registerHit("rt_port_inc", pIncR, func() {
+		if snap.Status == router.StatusRunning {
+			routerMgr.SetStatusMsg("Stop Server first to change the port.")
+			return
+		}
+		routerMgr.SetPort(snap.Port + 1)
+	})
+	sx -= 110
+
 	drawTextAt(hdc, stTxt, rect{left: stripR.left + 12, top: stripR.top, right: sx - 8, bottom: stripR.bottom}, stCol, titleFont, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	contentR := rect{left: laPadX, top: laContentTop, right: w - laPadX, bottom: h - laFooterH - 6}

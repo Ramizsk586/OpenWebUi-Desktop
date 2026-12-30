@@ -197,13 +197,17 @@ func (m *Manager) ProbeAll(onlyProvider ProviderID) {
 					continue
 				}
 				if useCodexResponses(meta, at) {
-					if qSummary, qPlan, _, qErr := fetchCodexQuotaSummary(client, tok, a.WorkspaceID); qErr == nil && qSummary != "" {
+					if qSummary, qPlan, qReached, qErr := fetchCodexQuotaSummary(client, tok, a.WorkspaceID); qErr == nil && qSummary != "" {
 						m.mu.Lock()
 						for i := range m.store.cfg.Accounts {
 							if m.store.cfg.Accounts[i].ID == a.ID {
 								m.store.cfg.Accounts[i].QuotaSummary = qSummary
+								m.store.cfg.Accounts[i].QuotaLimitReached = qReached
 								if qPlan != "" {
 									m.store.cfg.Accounts[i].PlanType = qPlan
+								}
+								if qReached {
+									m.store.cfg.Accounts[i].CooldownUntilMs = time.Now().Add(transientCooldownMax).UnixMilli()
 								}
 								break
 							}
@@ -367,13 +371,14 @@ func (m *Manager) TestAccount(acctID string) {
 		tok, err := m.resolveBearerToken(found.ID)
 		var ids []string
 		var qSummary, qPlan string
+		var qReached bool
 		if err == nil {
 			client := &http.Client{Timeout: 10 * time.Second}
 			at := found.EffectiveAuthType()
 			ids, err = fetchProviderModelIDsWithWorkspace(client, meta, at, tok, found.WorkspaceID)
 			if err == nil && useCodexResponses(meta, at) {
-				if qs, qp, _, qErr := fetchCodexQuotaSummary(client, tok, found.WorkspaceID); qErr == nil {
-					qSummary, qPlan = qs, qp
+				if qs, qp, qr, qErr := fetchCodexQuotaSummary(client, tok, found.WorkspaceID); qErr == nil {
+					qSummary, qPlan, qReached = qs, qp, qr
 				}
 			}
 		}
@@ -389,6 +394,10 @@ func (m *Manager) TestAccount(acctID string) {
 					}
 					if qPlan != "" {
 						m.store.cfg.Accounts[i].PlanType = qPlan
+					}
+					m.store.cfg.Accounts[i].QuotaLimitReached = qReached
+					if qReached {
+						m.store.cfg.Accounts[i].CooldownUntilMs = time.Now().Add(transientCooldownMax).UnixMilli()
 					}
 				}
 				break

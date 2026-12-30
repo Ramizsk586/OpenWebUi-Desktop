@@ -1198,11 +1198,20 @@ func doChatGPTResponsesChat(ctx context.Context, client *http.Client, bearerToke
 }
 
 type responsesEvent struct {
-	Type    string `json:"type"`
-	Code    string `json:"code"`
-	Delta   string `json:"delta"`
-	Message string `json:"message"`
-	Error   struct {
+	Type        string `json:"type"`
+	Code        string `json:"code"`
+	Delta       string `json:"delta"`
+	Message     string `json:"message"`
+	OutputIndex int    `json:"output_index"`
+	ItemID      string `json:"item_id"`
+	Item        *struct {
+		ID        string `json:"id"`
+		Type      string `json:"type"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"item"`
+	Error struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -1254,6 +1263,8 @@ func writeResponsesAsOpenAISSE(w http.ResponseWriter, body io.Reader, modelID st
 	finishReason := "stop"
 	completed := false
 	var streamErr string
+	toolIdxByItem := make(map[string]int)
+	toolCount := 0
 
 	emitChunk := func(delta map[string]any, finish any) {
 		chunk := map[string]any{
@@ -1311,11 +1322,89 @@ func writeResponsesAsOpenAISSE(w http.ResponseWriter, body io.Reader, modelID st
 				sentRole = true
 			}
 			emitChunk(delta, nil)
+		case "response.output_item.added":
+			if evt.Item != nil && evt.Item.Type == "function_call" {
+				idx := toolCount
+				toolCount++
+				if evt.Item.ID != "" {
+					toolIdxByItem[evt.Item.ID] = idx
+				}
+				callID := evt.Item.CallID
+				if callID == "" {
+					callID = evt.Item.ID
+				}
+				delta := map[string]any{
+					"tool_calls": []map[string]any{{
+						"index": idx,
+						"id":    callID,
+						"type":  "function",
+						"function": map[string]any{
+							"name":      evt.Item.Name,
+							"arguments": evt.Item.Arguments,
+						},
+					}},
+				}
+				if !sentRole {
+					delta["role"] = "assistant"
+					sentRole = true
+				}
+				finishReason = "tool_calls"
+				emitChunk(delta, nil)
+			}
+		case "response.function_call_arguments.delta":
+			if evt.Delta == "" {
+				continue
+			}
+			idx, ok := toolIdxByItem[evt.ItemID]
+			if !ok {
+				idx = 0
+			}
+			emitChunk(map[string]any{
+				"tool_calls": []map[string]any{{
+					"index": idx,
+					"function": map[string]any{
+						"arguments": evt.Delta,
+					},
+				}},
+			}, nil)
+		case "response.output_item.done":
+			if evt.Item != nil && evt.Item.Type == "function_call" {
+				if _, seen := toolIdxByItem[evt.Item.ID]; !seen {
+					idx := toolCount
+					toolCount++
+					if evt.Item.ID != "" {
+						toolIdxByItem[evt.Item.ID] = idx
+					}
+					callID := evt.Item.CallID
+					if callID == "" {
+						callID = evt.Item.ID
+					}
+					delta := map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": idx,
+							"id":    callID,
+							"type":  "function",
+							"function": map[string]any{
+								"name":      evt.Item.Name,
+								"arguments": evt.Item.Arguments,
+							},
+						}},
+					}
+					if !sentRole {
+						delta["role"] = "assistant"
+						sentRole = true
+					}
+					finishReason = "tool_calls"
+					emitChunk(delta, nil)
+				}
+			}
 		case "response.completed":
 			completed = true
 		case "response.incomplete":
 			completed = true
-			finishReason = "length"
+			if finishReason != "tool_calls" {
+				finishReason = "length"
+			}
 		case "response.failed", "error":
 			_, streamErr = responsesEventFailure(evt)
 		}
@@ -1342,6 +1431,7 @@ func writeResponsesAsOpenAISSE(w http.ResponseWriter, body io.Reader, modelID st
 
 func writeResponsesAsOpenAIJSON(w http.ResponseWriter, body io.Reader, modelID string) error {
 	var textBuf, reasonBuf strings.Builder
+	var toolCalls []map[string]any
 	var usage map[string]any
 	var streamErr string
 	completed := false
@@ -1367,6 +1457,22 @@ func writeResponsesAsOpenAIJSON(w http.ResponseWriter, body io.Reader, modelID s
 			textBuf.WriteString(evt.Delta)
 		case "response.reasoning_summary_text.delta":
 			reasonBuf.WriteString(evt.Delta)
+		case "response.output_item.done":
+			if evt.Item != nil && evt.Item.Type == "function_call" {
+				callID := evt.Item.CallID
+				if callID == "" {
+					callID = evt.Item.ID
+				}
+				toolCalls = append(toolCalls, map[string]any{
+					"id":   callID,
+					"type": "function",
+					"function": map[string]any{
+						"name":      evt.Item.Name,
+						"arguments": evt.Item.Arguments,
+					},
+				})
+				finishReason = "tool_calls"
+			}
 		case "response.completed":
 			completed = true
 			if evt.Response.Usage != nil {
@@ -1378,21 +1484,26 @@ func writeResponsesAsOpenAIJSON(w http.ResponseWriter, body io.Reader, modelID s
 			}
 		case "response.incomplete":
 			completed = true
-			finishReason = "length"
+			if finishReason != "tool_calls" {
+				finishReason = "length"
+			}
 		case "response.failed", "error":
 			_, streamErr = responsesEventFailure(evt)
 		}
 	}
-	if streamErr != "" && textBuf.Len() == 0 {
+	if streamErr != "" && textBuf.Len() == 0 && len(toolCalls) == 0 {
 		return fmt.Errorf("%s", streamErr)
 	}
-	if !completed && textBuf.Len() == 0 {
+	if !completed && textBuf.Len() == 0 && len(toolCalls) == 0 {
 		return fmt.Errorf("ChatGPT stream ended before response.completed")
 	}
 
 	msg := map[string]any{"role": "assistant", "content": textBuf.String()}
 	if reasonBuf.Len() > 0 {
 		msg["reasoning_content"] = reasonBuf.String()
+	}
+	if len(toolCalls) > 0 {
+		msg["tool_calls"] = toolCalls
 	}
 	out := map[string]any{
 		"id":      fmt.Sprintf("chatcmpl-chatgpt-%d", time.Now().UnixNano()),

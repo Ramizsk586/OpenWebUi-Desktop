@@ -1,9 +1,37 @@
 # Build outputs & runtime data
-dist/
-env/
+/dist/
+/env/
+/config/
 *.exe
+*.dll
 *.tmp
+*.log
 .webui_secret_key
+
+# Environment files & secrets
+.env
+.env.*
+!.env.example
+router.json
+ngrok.json
+settings.json
+window.json
+localai.json
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.pfx
+*.p12
 
 # Temporary root icon resource copied during build (source is in assets/)
 /app.syso
+
+# Editor & OS metadata
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

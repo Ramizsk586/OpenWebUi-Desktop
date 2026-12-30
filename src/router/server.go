@@ -712,7 +712,7 @@ func (m *Manager) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		case isNativeGemini:
 			resp, err = doGeminiNativeChat(r.Context(), m.client, meta, bearerToken, upstreamModel, payload, isStream)
 		case isCodex:
-			resp, err = doCodexResponsesChat(r.Context(), m.client, bearerToken, acctWorkspaceID, upstreamModel, payload)
+			resp, err = doCodexResponsesChat(r.Context(), m.client, bearerToken, acctID, acctWorkspaceID, upstreamModel, payload)
 		case isChatGPTSIWC:
 			resp, err = doChatGPTResponsesChat(r.Context(), m.client, bearerToken, upstreamModel, payload)
 		default:
@@ -790,6 +790,15 @@ func (m *Manager) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		for i := range m.store.cfg.Accounts {
 			if m.store.cfg.Accounts[i].ID == acctID {
 				m.rot.markSuccess(&m.store.cfg.Accounts[i], m.store.cfg.StickyMode)
+				if isCodex {
+					if qSum, qReached := parseCodexQuotaHeaders(resp.Header, m.store.cfg.Accounts[i].PlanType); qSum != "" {
+						m.store.cfg.Accounts[i].QuotaSummary = qSum
+						m.store.cfg.Accounts[i].QuotaLimitReached = qReached
+						if qReached {
+							m.store.cfg.Accounts[i].CooldownUntilMs = time.Now().Add(transientCooldownMax).UnixMilli()
+						}
+					}
+				}
 				break
 			}
 		}

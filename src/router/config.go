@@ -110,6 +110,7 @@ type Account struct {
 	LastOKAt            int64      `json:"-"`
 	TotalRequests       int64      `json:"-"`
 	QuotaSummary        string     `json:"-"`
+	QuotaLimitReached   bool       `json:"-"`
 }
 
 func (a Account) EffectiveAuthType() AuthType {
@@ -214,17 +215,65 @@ func loadConfig() Config {
 	if loaded.OAuthApps == nil {
 		loaded.OAuthApps = map[ProviderID]OAuthAppConfig{}
 	}
-	for i := range loaded.Accounts {
-		if loaded.Accounts[i].ID == "" {
-			loaded.Accounts[i].ID = fmt.Sprintf("acct-%d-%d", time.Now().UnixNano(), i)
+	for pid, app := range loaded.OAuthApps {
+		if dec, ok := config.UnprotectSecret(app.ClientSecret); ok {
+			app.ClientSecret = dec
+			loaded.OAuthApps[pid] = app
+		} else {
+			app.ClientSecret = ""
+			loaded.OAuthApps[pid] = app
 		}
-		if loaded.Accounts[i].AuthType == "" {
-			loaded.Accounts[i].AuthType = loaded.Accounts[i].EffectiveAuthType()
+	}
+	for i := range loaded.Accounts {
+		a := &loaded.Accounts[i]
+		if a.ID == "" {
+			a.ID = fmt.Sprintf("acct-%d-%d", time.Now().UnixNano(), i)
+		}
+		if v, ok := config.UnprotectSecret(a.APIKey); ok {
+			a.APIKey = v
+		} else {
+			a.APIKey = ""
+		}
+		if v, ok := config.UnprotectSecret(a.AccessToken); ok {
+			a.AccessToken = v
+		} else {
+			a.AccessToken = ""
+		}
+		if v, ok := config.UnprotectSecret(a.RefreshToken); ok {
+			a.RefreshToken = v
+		} else {
+			a.RefreshToken = ""
+		}
+		if v, ok := config.UnprotectSecret(a.IDToken); ok {
+			a.IDToken = v
+		} else {
+			a.IDToken = ""
+		}
+		if a.AuthType == "" {
+			a.AuthType = a.EffectiveAuthType()
 		}
 	}
 	return loaded
 }
 
 func (c Config) save() {
-	config.WriteJSONAtomic(configFileName, c)
+	enc := c
+	if len(c.OAuthApps) > 0 {
+		enc.OAuthApps = make(map[ProviderID]OAuthAppConfig, len(c.OAuthApps))
+		for pid, app := range c.OAuthApps {
+			app.ClientSecret = config.ProtectSecret(app.ClientSecret)
+			enc.OAuthApps[pid] = app
+		}
+	}
+	if len(c.Accounts) > 0 {
+		enc.Accounts = make([]Account, len(c.Accounts))
+		copy(enc.Accounts, c.Accounts)
+		for i := range enc.Accounts {
+			enc.Accounts[i].APIKey = config.ProtectSecret(enc.Accounts[i].APIKey)
+			enc.Accounts[i].AccessToken = config.ProtectSecret(enc.Accounts[i].AccessToken)
+			enc.Accounts[i].RefreshToken = config.ProtectSecret(enc.Accounts[i].RefreshToken)
+			enc.Accounts[i].IDToken = config.ProtectSecret(enc.Accounts[i].IDToken)
+		}
+	}
+	config.WriteJSONAtomic(configFileName, enc)
 }

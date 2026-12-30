@@ -3,7 +3,9 @@ package router
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -11,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -745,7 +748,124 @@ func fetchCodexQuotaSummary(client *http.Client, bearerToken, workspaceID string
 	return summary, plan, reached, nil
 }
 
+// parseCodexQuotaHeaders extracts Codex 5h/weekly usage percentages from response headers
+// (x-codex-primary-used-percent / x-codex-secondary-used-percent) with zero extra requests.
+func parseCodexQuotaHeaders(h http.Header, planType string) (string, bool) {
+	var sessionPct, weeklyPct string
+	reached := false
+	for _, slot := range []string{"primary", "secondary"} {
+		pctStr := strings.TrimSpace(h.Get("x-codex-" + slot + "-used-percent"))
+		if pctStr == "" {
+			continue
+		}
+		pct, err := strconv.ParseFloat(pctStr, 64)
+		if err != nil || pct < 0 || pct > 100 {
+			continue
+		}
+		if pct >= 100 {
+			reached = true
+		}
+		minStr := strings.TrimSpace(h.Get("x-codex-" + slot + "-window-minutes"))
+		mins, _ := strconv.Atoi(minStr)
+		label := fmt.Sprintf("%.0f%%", pct)
+		switch mins {
+		case 300:
+			sessionPct = "5h " + label
+		case 10080:
+			weeklyPct = "7d " + label
+		default:
+			if weeklyPct == "" {
+				weeklyPct = label
+			}
+		}
+	}
+	if sessionPct == "" && weeklyPct == "" {
+		return "", false
+	}
+	var parts []string
+	if p := strings.ToLower(strings.TrimSpace(planType)); p != "" {
+		parts = append(parts, p)
+	}
+	if sessionPct != "" {
+		parts = append(parts, sessionPct)
+	}
+	if weeklyPct != "" {
+		parts = append(parts, weeklyPct)
+	}
+	if reached {
+		parts = append(parts, "(limit)")
+	}
+	return strings.Join(parts, " • "), reached
+}
+
+func deriveCodexPromptCacheKey(acctID string, input []map[string]any) string {
+	for _, item := range input {
+		if item["type"] == "additional_tools" {
+			continue
+		}
+		role, _ := item["role"].(string)
+		if role != "user" && role != "developer" {
+			continue
+		}
+		b, err := json.Marshal(item)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256([]byte(acctID + "\n" + string(b)))
+		return "owu-" + hex.EncodeToString(sum[:16])
+	}
+	return ""
+}
+
+func normalizeCodexTools(rawTools any) (clientTools []map[string]any, serverTools []map[string]any) {
+	list, ok := rawTools.([]any)
+	if !ok {
+		return nil, nil
+	}
+	for _, item := range list {
+		tm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tType, _ := tm["type"].(string)
+		switch tType {
+		case "function":
+			if fn, ok := tm["function"].(map[string]any); ok {
+				name, _ := fn["name"].(string)
+				if strings.TrimSpace(name) == "" {
+					continue
+				}
+				flat := map[string]any{"type": "function", "name": name}
+				if desc, ok := fn["description"].(string); ok && desc != "" {
+					flat["description"] = desc
+				}
+				if params, ok := fn["parameters"]; ok {
+					flat["parameters"] = params
+				}
+				if strict, ok := fn["strict"].(bool); ok {
+					flat["strict"] = strict
+				} else {
+					flat["strict"] = false
+				}
+				clientTools = append(clientTools, flat)
+			} else if name, _ := tm["name"].(string); strings.TrimSpace(name) != "" {
+				clientTools = append(clientTools, tm)
+			}
+		case "custom":
+			clientTools = append(clientTools, tm)
+		case "web_search", "web_search_preview":
+			serverTools = append(serverTools, tm)
+		}
+	}
+	return clientTools, serverTools
+}
+
 func convertOpenAIToCodexResponsesReq(modelID string, payload map[string]any) ([]byte, error) {
+	b, _, err := convertOpenAIToCodexResponsesReqWithKey(modelID, payload, "")
+	return b, err
+}
+
+func convertOpenAIToCodexResponsesReqWithKey(modelID string, payload map[string]any, acctID string) ([]byte, string, error) {
 	rawMsgs, _ := payload["messages"].([]any)
 	var input []map[string]any
 
@@ -755,6 +875,18 @@ func convertOpenAIToCodexResponsesReq(modelID string, payload map[string]any) ([
 			continue
 		}
 		role, _ := msg["role"].(string)
+		if role == "tool" {
+			callID, _ := msg["tool_call_id"].(string)
+			if strings.TrimSpace(callID) != "" {
+				outStr, _ := msg["content"].(string)
+				input = append(input, map[string]any{
+					"type":    "function_call_output",
+					"call_id": callID,
+					"output":  outStr,
+				})
+			}
+			continue
+		}
 		if role == "system" {
 			role = "developer"
 		} else if role != "developer" && role != "assistant" {
@@ -794,9 +926,49 @@ func convertOpenAIToCodexResponsesReq(modelID string, payload map[string]any) ([
 				input = append(input, map[string]any{"role": role, "content": parts})
 			}
 		}
+
+		if role == "assistant" {
+			if tcs, ok := msg["tool_calls"].([]any); ok {
+				for _, tc := range tcs {
+					tcm, ok := tc.(map[string]any)
+					if !ok {
+						continue
+					}
+					fn, _ := tcm["function"].(map[string]any)
+					name, _ := fn["name"].(string)
+					if strings.TrimSpace(name) == "" {
+						continue
+					}
+					callID, _ := tcm["id"].(string)
+					args, _ := fn["arguments"].(string)
+					input = append(input, map[string]any{
+						"type":      "function_call",
+						"call_id":   callID,
+						"name":      name,
+						"arguments": args,
+					})
+				}
+			}
+		}
 	}
 	if len(input) == 0 {
-		return nil, fmt.Errorf("no messages provided")
+		return nil, "", fmt.Errorf("no messages provided")
+	}
+
+	// Derive stable prompt_cache_key before prepending additional_tools (matches OmniRoute).
+	cacheKey, _ := payload["prompt_cache_key"].(string)
+	cacheKey = strings.TrimSpace(cacheKey)
+	if cacheKey == "" && acctID != "" {
+		cacheKey = deriveCodexPromptCacheKey(acctID, input)
+	}
+
+	clientTools, serverTools := normalizeCodexTools(payload["tools"])
+	if len(clientTools) > 0 {
+		input = append([]map[string]any{{
+			"type":  "additional_tools",
+			"role":  "developer",
+			"tools": clientTools,
+		}}, input...)
 	}
 
 	// Matches OmniRoute executors/codex.ts: store=false, stream=true, neutral default
@@ -809,14 +981,21 @@ func convertOpenAIToCodexResponsesReq(modelID string, payload map[string]any) ([
 		"store":        false,
 		"stream":       true,
 	}
+	if len(serverTools) > 0 {
+		reqBody["tools"] = serverTools
+	}
+	if cacheKey != "" {
+		reqBody["prompt_cache_key"] = cacheKey
+	}
 	if eff, ok := payload["reasoning_effort"].(string); ok && strings.TrimSpace(eff) != "" {
 		reqBody["reasoning"] = map[string]any{"effort": strings.TrimSpace(eff)}
 	}
-	return json.Marshal(reqBody)
+	b, err := json.Marshal(reqBody)
+	return b, cacheKey, err
 }
 
-func doCodexResponsesChat(ctx context.Context, client *http.Client, bearerToken, workspaceID, modelID string, payload map[string]any) (*http.Response, error) {
-	body, err := convertOpenAIToCodexResponsesReq(modelID, payload)
+func doCodexResponsesChat(ctx context.Context, client *http.Client, bearerToken, acctID, workspaceID, modelID string, payload map[string]any) (*http.Response, error) {
+	body, cacheKey, err := convertOpenAIToCodexResponsesReqWithKey(modelID, payload, acctID)
 	if err != nil {
 		return nil, err
 	}
@@ -825,6 +1004,10 @@ func doCodexResponsesChat(ctx context.Context, client *http.Client, bearerToken,
 		return nil, err
 	}
 	setCodexHeaders(req, bearerToken, workspaceID)
+	if cacheKey != "" {
+		req.Header.Set("session_id", cacheKey)
+		req.Header.Set("session-id", cacheKey)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	return client.Do(req)

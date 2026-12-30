@@ -276,3 +276,96 @@ func TestHandleChatCompletionsCodexRouting(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestParseCodexQuotaHeaders(t *testing.T) {
+	h := make(http.Header)
+	h.Set("x-codex-primary-used-percent", "18")
+	h.Set("x-codex-primary-window-minutes", "300")
+	h.Set("x-codex-secondary-used-percent", "100")
+	h.Set("x-codex-secondary-window-minutes", "10080")
+	sum, reached := parseCodexQuotaHeaders(h, "free")
+	if !reached || sum != "free • 5h 18% • 7d 100% • (limit)" {
+		t.Fatalf("got sum=%q reached=%v", sum, reached)
+	}
+}
+
+func TestCodexPromptCacheKeyAndToolCalling(t *testing.T) {
+	payload := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": "What is the weather?"},
+			map[string]any{
+				"role": "assistant",
+				"tool_calls": []any{
+					map[string]any{
+						"id":   "call_1",
+						"type": "function",
+						"function": map[string]any{
+							"name":      "get_weather",
+							"arguments": `{"city":"Paris"}`,
+						},
+					},
+				},
+			},
+			map[string]any{"role": "tool", "tool_call_id": "call_1", "content": `{"temp":20}`},
+		},
+		"tools": []any{
+			map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "get_weather",
+					"description": "Lookup weather",
+					"parameters":  map[string]any{"type": "object"},
+				},
+			},
+			map[string]any{"type": "web_search"},
+		},
+	}
+
+	b1, k1, err := convertOpenAIToCodexResponsesReqWithKey("gpt-5.5", payload, "acct-1")
+	if err != nil {
+		t.Fatalf("convert error: %v", err)
+	}
+	_, k2, _ := convertOpenAIToCodexResponsesReqWithKey("gpt-5.5", payload, "acct-1")
+	_, k3, _ := convertOpenAIToCodexResponsesReqWithKey("gpt-5.5", payload, "acct-2")
+	if k1 == "" || k1 != k2 || k1 == k3 {
+		t.Fatalf("unexpected cache keys: k1=%q k2=%q k3=%q", k1, k2, k3)
+	}
+
+	var out map[string]any
+	if err := json.Unmarshal(b1, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out["prompt_cache_key"] != k1 {
+		t.Fatalf("prompt_cache_key = %v, want %q", out["prompt_cache_key"], k1)
+	}
+	tools := out["tools"].([]any)
+	if len(tools) != 1 || tools[0].(map[string]any)["type"] != "web_search" {
+		t.Fatalf("unexpected server tools: %+v", tools)
+	}
+	input := out["input"].([]any)
+	first := input[0].(map[string]any)
+	if first["type"] != "additional_tools" || first["role"] != "developer" {
+		t.Fatalf("expected additional_tools prepended, got %+v", first)
+	}
+
+	// Responses SSE/JSON function_call -> OpenAI tool_calls translation.
+	toolSSE := strings.Join([]string{
+		`data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_9","name":"get_weather","arguments":""}}`,
+		`data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"city\":\"NYC\"}"}`,
+		`data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","call_id":"call_9","name":"get_weather","arguments":"{\"city\":\"NYC\"}"}}`,
+		`data: {"type":"response.completed"}`,
+		"",
+	}, "\n")
+	sseRec := httptest.NewRecorder()
+	writeResponsesAsOpenAISSE(sseRec, strings.NewReader(toolSSE), "chatgpt/gpt-5.5")
+	if !strings.Contains(sseRec.Body.String(), `"tool_calls"`) || !strings.Contains(sseRec.Body.String(), `"finish_reason":"tool_calls"`) {
+		t.Fatalf("SSE tool_calls body = %s", sseRec.Body.String())
+	}
+	jsonRec := httptest.NewRecorder()
+	if err := writeResponsesAsOpenAIJSON(jsonRec, strings.NewReader(toolSSE), "chatgpt/gpt-5.5"); err != nil {
+		t.Fatalf("JSON tool_calls error: %v", err)
+	}
+	if !strings.Contains(jsonRec.Body.String(), `"call_9"`) || !strings.Contains(jsonRec.Body.String(), `"finish_reason":"tool_calls"`) {
+		t.Fatalf("JSON tool_calls body = %s", jsonRec.Body.String())
+	}
+}

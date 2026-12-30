@@ -47,20 +47,21 @@ type Snapshot struct {
 }
 
 type Manager struct {
-	mu          sync.Mutex
-	cfg         Config
-	detected    DetectedBackends
-	models      []ModelFile
-	status      ServerStatus
-	loadedModel *ModelFile
-	logs        []string
-	statusMsg   string
-	scanning    bool
-	autoPicked  bool
-	child       *exec.Cmd
-	runGen      uint64
-	stopProbe   chan struct{}
-	onChange    func()
+	mu            sync.Mutex
+	cfg           Config
+	detected      DetectedBackends
+	models        []ModelFile
+	status        ServerStatus
+	loadedModel   *ModelFile
+	logs          []string
+	statusMsg     string
+	scanning      bool
+	autoPicked    bool
+	ownedExternal bool
+	child         *exec.Cmd
+	runGen        uint64
+	stopProbe     chan struct{}
+	onChange      func()
 }
 
 func NewManager(onChange func()) *Manager {
@@ -332,6 +333,9 @@ func (m *Manager) loadViaLMStudio(model ModelFile, cfg Config) (string, error) {
 				}
 			}
 		}
+		m.mu.Lock()
+		m.ownedExternal = true
+		m.mu.Unlock()
 
 		loadCmd := silentCmd(lms, "load", model.ModelKey, "-c", strconv.Itoa(ctxLen), "--gpu", gpuFlag, "-y")
 		stdout, _ := loadCmd.StdoutPipe()
@@ -613,6 +617,8 @@ func (m *Manager) StopServer() {
 	}
 	ch := m.child
 	m.child = nil
+	ownedExt := m.ownedExternal
+	m.ownedExternal = false
 	m.loadedModel = nil
 	if m.status != StatusInstalling {
 		m.status = StatusStopped
@@ -626,7 +632,7 @@ func (m *Manager) StopServer() {
 
 	switch backend {
 	case BackendLMStudio:
-		m.pushLog("[INFO] [LM Studio] Unloading model and stopping server...")
+		m.pushLog("[INFO] [LM Studio] Unloading model...")
 		go func() {
 			if lms == "" {
 				lms = DetectLmsExe()
@@ -634,16 +640,14 @@ func (m *Manager) StopServer() {
 			if lms != "" {
 				if key != "" {
 					_ = silentCmd(lms, "unload", key).Run()
-				} else {
-					_ = silentCmd(lms, "unload", "--all").Run()
 				}
-				_ = silentCmd(lms, "server", "stop").Run()
+				if ownedExt {
+					_ = silentCmd(lms, "server", "stop").Run()
+				}
 			}
-			_ = silentCmd("taskkill", "/F", "/IM", "LM Studio.exe", "/T").Run()
-			_ = silentCmd("taskkill", "/F", "/IM", "lms.exe", "/T").Run()
 		}()
 	case BackendOllama:
-		m.pushLog("[INFO] [Ollama] Unloading model and stopping Ollama...")
+		m.pushLog("[INFO] [Ollama] Unloading model...")
 		go func() {
 			if ollama == "" {
 				ollama = DetectOllamaExe()
@@ -651,14 +655,9 @@ func (m *Manager) StopServer() {
 			if ollama != "" && key != "" {
 				_ = silentCmd(ollama, "stop", key).Run()
 			}
-			_ = silentCmd("taskkill", "/F", "/IM", "ollama.exe", "/T").Run()
-			_ = silentCmd("taskkill", "/F", "/IM", "ollama app.exe", "/T").Run()
 		}()
 	case BackendLlamaCpp:
-		m.pushLog("[INFO] [llama.cpp] Stopping server and freeing RAM...")
-		go func() {
-			_ = silentCmd("taskkill", "/F", "/IM", "llama-server.exe", "/T").Run()
-		}()
+		m.pushLog("[INFO] [llama.cpp] Stopping server process launched by OpenWebUi...")
 	}
 }
 
