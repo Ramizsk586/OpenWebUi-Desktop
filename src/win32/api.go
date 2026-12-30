@@ -8,7 +8,9 @@ const (
 	wsVisible          = 0x10000000
 
 	esMultiline   = 0x0004
+	esAutoHScroll = 0x0080
 	esAutoVScroll = 0x0040
+	esPassword    = 0x0020
 	esReadOnly    = 0x0800
 
 	swHide          = 0
@@ -18,6 +20,10 @@ const (
 	swShow          = 5
 	swMinimize      = 6
 	swRestore       = 9
+
+	swpNoSize     = 0x0001
+	swpNoMove     = 0x0002
+	swpNoActivate = 0x0010
 
 	wpfRestoreToMaximized = 0x0002
 
@@ -33,6 +39,7 @@ const (
 	wmNCCalcSize     = 0x0083
 	wmNCHitTest      = 0x0084
 	wmKeyDown        = 0x0100
+	wmCtlColorEdit   = 0x0133
 	wmCtlColorStatic = 0x0138
 	wmMouseMove      = 0x0200
 	wmLButtonDown    = 0x0201
@@ -50,6 +57,10 @@ const (
 	wmAppRestart     = wmApp + 9
 	wmAppToggleLog   = wmApp + 11
 	wmAppTray        = wmApp + 13
+	wmAppQuickMenu   = wmApp + 15
+	wmAppOpenLocalAI = wmApp + 16
+	wmAppOpenNgrok   = wmApp + 17
+	wmAppOpenServer  = wmApp + 19
 
 	emSetSel        = 0x00B1
 	emReplaceSel    = 0x00C2
@@ -83,11 +94,14 @@ const (
 	tmeLeave = 0x00000002
 	psSolid  = 0
 
-	dtLeft       = 0x00000000
-	dtCenter     = 0x00000001
-	dtVCenter    = 0x00000004
-	dtSingleLine = 0x00000020
-	dtCalcRect   = 0x00000400
+	dtLeft         = 0x00000000
+	dtCenter       = 0x00000001
+	dtVCenter      = 0x00000004
+	dtSingleLine   = 0x00000020
+	dtCalcRect     = 0x00000400
+	dtNoPrefix     = 0x00000800
+	dtPathEllipsis = 0x00004000
+	dtEndEllipsis  = 0x00008000
 
 	srccopy = 0x00CC0020
 
@@ -96,6 +110,7 @@ const (
 	fwMedium      = 500
 
 	vkF        = 0x46
+	vkN        = 0x4E
 	vkNumpad0  = 0x60
 	vkAdd      = 0x6B
 	vkSubtract = 0x6D
@@ -171,6 +186,7 @@ var (
 	procCreateWindowExW               = user32.NewProc("CreateWindowExW")
 	procDestroyWindow                 = user32.NewProc("DestroyWindow")
 	procShowWindow                    = user32.NewProc("ShowWindow")
+	procIsWindowVisible               = user32.NewProc("IsWindowVisible")
 	procUpdateWindow                  = user32.NewProc("UpdateWindow")
 	procGetMessageW                   = user32.NewProc("GetMessageW")
 	procTranslateMessage              = user32.NewProc("TranslateMessage")
@@ -179,6 +195,8 @@ var (
 	procPostQuitMessage               = user32.NewProc("PostQuitMessage")
 	procPostMessageW                  = user32.NewProc("PostMessageW")
 	procSendMessageW                  = user32.NewProc("SendMessageW")
+	procGetWindowTextW                = user32.NewProc("GetWindowTextW")
+	procSetWindowTextW                = user32.NewProc("SetWindowTextW")
 	procLoadCursorW                   = user32.NewProc("LoadCursorW")
 	procLoadIconW                     = user32.NewProc("LoadIconW")
 	procDrawIconEx                    = user32.NewProc("DrawIconEx")
@@ -198,6 +216,7 @@ var (
 	procTrackMouseEvent               = user32.NewProc("TrackMouseEvent")
 	procSetWindowPos                  = user32.NewProc("SetWindowPos")
 	procMoveWindow                    = user32.NewProc("MoveWindow")
+	procSetWindowRgn                  = user32.NewProc("SetWindowRgn")
 	procGetKeyState                   = user32.NewProc("GetKeyState")
 	procCreatePopupMenu               = user32.NewProc("CreatePopupMenu")
 	procAppendMenuW                   = user32.NewProc("AppendMenuW")
@@ -224,16 +243,17 @@ var (
 	procBitBlt                 = gdi32.NewProc("BitBlt")
 	procDeleteDC               = gdi32.NewProc("DeleteDC")
 	procSelectObject           = gdi32.NewProc("SelectObject")
-	procDeleteObject     = gdi32.NewProc("DeleteObject")
-	procSetBkMode        = gdi32.NewProc("SetBkMode")
-	procSetBkColor       = gdi32.NewProc("SetBkColor")
-	procSetTextColor     = gdi32.NewProc("SetTextColor")
-	procMoveToEx         = gdi32.NewProc("MoveToEx")
-	procLineTo           = gdi32.NewProc("LineTo")
-	procRectangle        = gdi32.NewProc("Rectangle")
-	procRoundRect        = gdi32.NewProc("RoundRect")
-	procEllipse          = gdi32.NewProc("Ellipse")
-	procGetStockObject   = gdi32.NewProc("GetStockObject")
+	procDeleteObject           = gdi32.NewProc("DeleteObject")
+	procSetBkMode              = gdi32.NewProc("SetBkMode")
+	procSetBkColor             = gdi32.NewProc("SetBkColor")
+	procSetTextColor           = gdi32.NewProc("SetTextColor")
+	procMoveToEx               = gdi32.NewProc("MoveToEx")
+	procLineTo                 = gdi32.NewProc("LineTo")
+	procRectangle              = gdi32.NewProc("Rectangle")
+	procRoundRect              = gdi32.NewProc("RoundRect")
+	procEllipse                = gdi32.NewProc("Ellipse")
+	procCreateRoundRectRgn     = gdi32.NewProc("CreateRoundRectRgn")
+	procGetStockObject         = gdi32.NewProc("GetStockObject")
 
 	procDwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
 )

@@ -18,6 +18,7 @@ A lightweight, frameless Go desktop wrapper for [Open WebUI](https://github.com/
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+N` | Open **New** popup with button to launch the separate **Local Models** window |
 | `Ctrl+F` | Open **Server Controls** modal (Reload, Toggle Console, Restart, Stop, Kill & Exit) |
 | ``Ctrl+` `` | Toggle between live colored Console and Open WebUI |
 | `F5` | Reload current page |
@@ -35,11 +36,12 @@ OpenWebUi/
 ├── bat/                       # build.bat, run.bat
 ├── dist/                      # Built executable, config/, webview_data/ (gitignored)
 └── src/
-    ├── config/                # settings.go, window.go
+    ├── config/                # io.go, settings.go, window.go
     ├── env/                   # detect.go (Conda & Open WebUI auto-detection)
+    ├── localai/               # config.go, detect.go, manager.go (LM Studio, Ollama, llama.cpp)
     ├── server/                # server.go (start, stop, install, health poller)
     ├── theme/                 # theme.go (color palette)
-    └── win32/                 # api.go, app.go, console.go, settings.go, shell.go, tray.go, webview.go
+    └── win32/                 # api.go, app.go, console.go, localai_window.go, settings.go, shell.go, tray.go, webview.go
 ```
 
 ## Build & Run

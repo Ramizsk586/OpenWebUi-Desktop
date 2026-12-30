@@ -1,5 +1,6 @@
 # Build outputs & runtime data
 dist/
+env/
 *.exe
 *.tmp
 .webui_secret_key

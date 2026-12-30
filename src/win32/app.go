@@ -29,7 +29,117 @@ var (
 	detectMu      sync.Mutex
 	detectResult  = env.Result{Message: "Searching for Conda & Open WebUI..."}
 	showingLog    bool
+	quickMenuOpen bool
+	hoverQuick    = -1
 )
+
+func quickCardRect(clientW, clientH int32) rect {
+	const cardW, cardH = int32(300), int32(228)
+	bodyH := clientH - titleBarHeight
+	cx := clientW / 2
+	cy := titleBarHeight + bodyH/2
+	return rect{left: cx - cardW/2, top: cy - cardH/2, right: cx + cardW/2, bottom: cy + cardH/2}
+}
+
+func quickCloseRect(card rect) rect {
+	return rect{left: card.right - 38, top: card.top + 10, right: card.right - 12, bottom: card.top + 36}
+}
+
+func quickLocalBtnRect(card rect) rect {
+	return rect{left: card.left + 16, top: card.top + 60, right: card.right - 16, bottom: card.top + 102}
+}
+
+func quickNgrokBtnRect(card rect) rect {
+	return rect{left: card.left + 16, top: card.top + 112, right: card.right - 16, bottom: card.top + 154}
+}
+
+func quickServerBtnRect(card rect) rect {
+	return rect{left: card.left + 16, top: card.top + 164, right: card.right - 16, bottom: card.top + 206}
+}
+
+func drawQuickModalOverlay(hdc uintptr, w, h int32) {
+	card := quickCardRect(w, h)
+	drawRoundBox(hdc, card, 12, theme.Popup, theme.BorderStrong)
+	drawTextAt(hdc, "New", rect{left: card.left + 18, top: card.top + 8, right: card.right - 44, bottom: card.top + 42}, theme.TextBright, startFont, dtLeft|dtVCenter|dtSingleLine)
+
+	cr := quickCloseRect(card)
+	cCol := theme.TextMuted
+	if hoverQuick == -2 {
+		drawRoundBox(hdc, cr, 6, theme.BtnHover, theme.BtnHover)
+		cCol = theme.White
+	}
+	cx, cy := (cr.left+cr.right)/2, (cr.top+cr.bottom)/2
+	cp, _, _ := procCreatePen.Call(psSolid, 1, uintptr(cCol))
+	op, _, _ := procSelectObject.Call(hdc, cp)
+	drawLine(hdc, cx-4, cy-4, cx+4, cy+4)
+	drawLine(hdc, cx-4, cy+4, cx+4, cy-4)
+	procSelectObject.Call(hdc, op)
+	procDeleteObject.Call(cp)
+
+	fillSolidRect(hdc, rect{left: card.left + 12, top: card.top + 46, right: card.right - 12, bottom: card.top + 47}, theme.Border)
+
+	br := quickLocalBtnRect(card)
+	bg := theme.Blue
+	if hoverQuick == 0 {
+		bg = theme.BlueHover
+	}
+	drawRoundBox(hdc, br, 8, bg, bg)
+	drawTextAt(hdc, "Local Models", br, theme.White, titleFont, dtCenter|dtVCenter|dtSingleLine)
+
+	nr := quickNgrokBtnRect(card)
+	nbg := theme.Input
+	if hoverQuick == 1 {
+		nbg = theme.BtnHover
+	}
+	drawRoundBox(hdc, nr, 8, nbg, theme.BorderStrong)
+	drawTextAt(hdc, "Ngrok (Public Link)", nr, theme.TextBright, titleFont, dtCenter|dtVCenter|dtSingleLine)
+
+	sr := quickServerBtnRect(card)
+	sbg := theme.Input
+	if hoverQuick == 2 {
+		sbg = theme.BtnHover
+	}
+	drawRoundBox(hdc, sr, 8, sbg, theme.BorderStrong)
+	drawTextAt(hdc, "Server (API Router)", sr, theme.TextBright, titleFont, dtCenter|dtVCenter|dtSingleLine)
+}
+
+func showQuickMenu(hwnd uintptr) {
+	if toolsPopupOpen {
+		closeToolsPopups(hwnd)
+	}
+	if webMode && webView != nil && !showingLog {
+		webView.Eval(`if (window.__openWebUiShowQuickModal) window.__openWebUiShowQuickModal();`)
+		return
+	}
+	if consoleMode && consoleHwnd != 0 {
+		quickMenuOpen = !quickMenuOpen
+		hoverQuick = -1
+		if quickMenuOpen {
+			procShowWindow.Call(consoleHwnd, swHide)
+		} else {
+			procShowWindow.Call(consoleHwnd, swShow)
+		}
+		invalidateAll(hwnd)
+		return
+	}
+	settingsOpen = false
+	hoverSetting = -1
+	quickMenuOpen = !quickMenuOpen
+	hoverQuick = -1
+	invalidateAll(hwnd)
+}
+
+func closeQuickMenu(hwnd uintptr) {
+	if !quickMenuOpen {
+		return
+	}
+	quickMenuOpen = false
+	hoverQuick = -1
+	if consoleMode && consoleHwnd != 0 && (!webMode || showingLog) {
+		procShowWindow.Call(consoleHwnd, swShow)
+	}
+	invalidateAll(hwnd)
+}
 
 func isMaximized(hwnd uintptr) bool {
 	ret, _, _ := procIsZoomed.Call(hwnd)
@@ -151,10 +261,14 @@ func toggleConsoleView(hwnd uintptr) {
 	if showingLog {
 		procShowWindow.Call(webHostHwnd, swHide)
 		procShowWindow.Call(consoleHwnd, swShow)
+		procSetWindowPos.Call(consoleHwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 		layoutConsole(hwnd)
+		procSendMessageW.Call(consoleHwnd, emScrollCaret, 0, 0)
+		procInvalidateRect.Call(consoleHwnd, 0, 1)
 	} else {
 		procShowWindow.Call(consoleHwnd, swHide)
 		procShowWindow.Call(webHostHwnd, swShow)
+		procSetWindowPos.Call(webHostHwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 		layoutWebView(hwnd)
 	}
 	invalidateAll(hwnd)
@@ -184,6 +298,9 @@ func stopServerAndReset(hwnd uintptr) {
 }
 
 func showControlMenu(hwnd uintptr) {
+	if toolsPopupOpen {
+		closeToolsPopups(hwnd)
+	}
 	if webMode && webView != nil {
 		if showingLog {
 			// Switch back to Web UI first so the dark Ctrl+F modal is visible
@@ -256,7 +373,12 @@ func paintWindow(hwnd uintptr) {
 	}
 
 	bodyRect := rect{left: 0, top: titleBarHeight, right: w, bottom: h}
-	if consoleMode {
+	if toolsPopupOpen {
+		fillSolidRect(hdc, bodyRect, theme.RGB(20, 20, 17))
+	} else if quickMenuOpen && consoleMode {
+		fillSolidRect(hdc, bodyRect, theme.Terminal)
+		drawQuickModalOverlay(hdc, w, h)
+	} else if consoleMode {
 		fillSolidRect(hdc, bodyRect, theme.Terminal)
 	} else {
 		fillSolidRect(hdc, bodyRect, theme.Body)
@@ -282,7 +404,9 @@ func paintWindow(hwnd uintptr) {
 		res := detectResult
 		detectMu.Unlock()
 
-		if settingsOpen {
+		if quickMenuOpen {
+			drawQuickModalOverlay(hdc, w, h)
+		} else if settingsOpen {
 			drawSettingsOverlay(hdc, w, h)
 		} else if res.Ready {
 			sr := buttonRect(w, h, btnStart)
@@ -484,8 +608,27 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmAppKillServer:
 		removeTrayIcon(hwnd)
+		shutdownLocalAI()
 		server.Stop()
 		procPostMessageW.Call(hwnd, wmClose, 1, 0)
+		return 0
+	case wmAppQuickMenu:
+		showQuickMenu(hwnd)
+		return 0
+	case wmAppOpenLocalAI:
+		quickMenuOpen = false
+		hoverQuick = -1
+		openLocalModelsWindow()
+		return 0
+	case wmAppOpenNgrok:
+		quickMenuOpen = false
+		hoverQuick = -1
+		openNgrokWindow()
+		return 0
+	case wmAppOpenServer:
+		quickMenuOpen = false
+		hoverQuick = -1
+		openServerWindow()
 		return 0
 	case wmAppRestart:
 		stopServerAndReset(hwnd)
@@ -505,16 +648,34 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 
 	case wmKeyDown:
-		if wParam == vkEscape && settingsOpen {
-			settingsOpen = false
-			hoverSetting = -1
-			invalidateAll(hwnd)
-			return 0
+		if wParam == vkEscape {
+			if activeProvPopup != "" {
+				backToServerTab()
+				return 0
+			}
+			if toolsPopupOpen {
+				closeToolsPopups(hwnd)
+				return 0
+			}
+			if quickMenuOpen {
+				closeQuickMenu(hwnd)
+				return 0
+			}
+			if settingsOpen {
+				settingsOpen = false
+				hoverSetting = -1
+				invalidateAll(hwnd)
+				return 0
+			}
 		}
 		ctrlState, _, _ := procGetKeyState.Call(vkControl)
 		ctrlDown := int16(ctrlState) < 0
 		if wParam == vkF && ctrlDown {
 			showControlMenu(hwnd)
+			return 0
+		}
+		if wParam == vkN && ctrlDown {
+			showQuickMenu(hwnd)
 			return 0
 		}
 		if wParam == vkOem3 && ctrlDown {
@@ -593,6 +754,30 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		var cr rect
 		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
 		x, y := lowWord(lParam), highWord(lParam)
+		if quickMenuOpen {
+			card := quickCardRect(cr.right, cr.bottom)
+			nh := -1
+			if inRect(quickCloseRect(card), x, y) {
+				nh = -2
+			} else if inRect(quickLocalBtnRect(card), x, y) {
+				nh = 0
+			} else if inRect(quickNgrokBtnRect(card), x, y) {
+				nh = 1
+			} else if inRect(quickServerBtnRect(card), x, y) {
+				nh = 2
+			}
+			if nh != hoverQuick {
+				hoverQuick = nh
+				invalidateAll(hwnd)
+			}
+			if y < titleBarHeight {
+				if btn := hitTestButton(cr.right, cr.bottom, x, y); btn != hoveredBtn {
+					hoveredBtn = btn
+					invalidateAll(hwnd)
+				}
+			}
+			return 0
+		}
 		if settingsOpen && !consoleMode {
 			card := settingsCardRect(cr.right, cr.bottom)
 			newHover := -1
@@ -628,9 +813,10 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmMouseLeave:
 		trackingLeave = false
 		pressedBtn = btnNone
-		changed := hoveredBtn != btnNone || hoverSetting != -1
+		changed := hoveredBtn != btnNone || hoverSetting != -1 || hoverQuick != -1
 		hoveredBtn = btnNone
 		hoverSetting = -1
+		hoverQuick = -1
 		if changed {
 			invalidateAll(hwnd)
 		}
@@ -649,6 +835,37 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		var cr rect
 		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
 		x, y := lowWord(lParam), highWord(lParam)
+		if toolsPopupOpen && y >= titleBarHeight {
+			// Clicking on the dimmed backdrop outside the centered modal card closes it.
+			closeToolsPopups(hwnd)
+			return 0
+		}
+		if quickMenuOpen && y >= titleBarHeight {
+			card := quickCardRect(cr.right, cr.bottom)
+			if inRect(quickLocalBtnRect(card), x, y) {
+				quickMenuOpen = false
+				hoverQuick = -1
+				openLocalModelsWindow()
+				return 0
+			}
+			if inRect(quickNgrokBtnRect(card), x, y) {
+				quickMenuOpen = false
+				hoverQuick = -1
+				openNgrokWindow()
+				return 0
+			}
+			if inRect(quickServerBtnRect(card), x, y) {
+				quickMenuOpen = false
+				hoverQuick = -1
+				openServerWindow()
+				return 0
+			}
+			if !inRect(card, x, y) || inRect(quickCloseRect(card), x, y) {
+				closeQuickMenu(hwnd)
+				return 0
+			}
+			return 0
+		}
 		if settingsOpen && !consoleMode {
 			card := settingsCardRect(cr.right, cr.bottom)
 			closeR := settingsCloseRect(card)
@@ -771,6 +988,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			}
 			layoutConsole(hwnd)
 			layoutWebView(hwnd)
+			layoutToolsPopups(hwnd)
 			invalidateAll(hwnd)
 		}
 	case wmClose:
@@ -780,9 +998,11 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			return 0
 		}
 		removeTrayIcon(hwnd)
+		shutdownLocalAI()
 		server.Stop()
 	case wmDestroy:
 		removeTrayIcon(hwnd)
+		shutdownLocalAI()
 		server.Stop()
 		procPostQuitMessage.Call(0)
 		return 0
@@ -902,17 +1122,35 @@ func Run() {
 		if int32(ret) <= 0 {
 			break
 		}
-		// Intercept Ctrl+F and Ctrl+` regardless of which child control (e.g. console) has focus
+		// Intercept Esc / Ctrl+N / Ctrl+F / Ctrl+` regardless of which child control has focus
 		if m.message == wmKeyDown {
+			if m.wParam == vkEscape && toolsPopupOpen {
+				if activeProvPopup != "" {
+					backToServerTab()
+				} else if localAIView == laViewModel {
+					localAIView = laViewModels
+					localAIConfigM = nil
+					invalidateLocalAI()
+				} else {
+					closeToolsPopups(hwnd)
+				}
+				continue
+			}
 			ctrlState, _, _ := procGetKeyState.Call(vkControl)
 			if int16(ctrlState) < 0 {
-				if m.wParam == vkF {
-					showControlMenu(hwnd)
+				if m.wParam == vkN {
+					showQuickMenu(hwnd)
 					continue
 				}
-				if m.wParam == vkOem3 {
-					toggleConsoleView(hwnd)
-					continue
+				if !toolsPopupOpen {
+					if m.wParam == vkF {
+						showControlMenu(hwnd)
+						continue
+					}
+					if m.wParam == vkOem3 {
+						toggleConsoleView(hwnd)
+						continue
+					}
 				}
 			}
 		}

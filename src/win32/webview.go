@@ -212,6 +212,21 @@ func showWebUI(hwnd uintptr) {
 				procPostMessageW.Call(mainHwnd, wmAppToggleLog, 0, 0)
 			}
 			return
+		case "act:open_local_models":
+			if mainHwnd != 0 {
+				procPostMessageW.Call(mainHwnd, wmAppOpenLocalAI, 0, 0)
+			}
+			return
+		case "act:open_ngrok":
+			if mainHwnd != 0 {
+				procPostMessageW.Call(mainHwnd, wmAppOpenNgrok, 0, 0)
+			}
+			return
+		case "act:open_server":
+			if mainHwnd != 0 {
+				procPostMessageW.Call(mainHwnd, wmAppOpenServer, 0, 0)
+			}
+			return
 		}
 		if strings.HasPrefix(msg, "ext:") {
 			openExternalURL(strings.TrimPrefix(msg, "ext:"))
@@ -255,6 +270,12 @@ func showWebUI(hwnd uintptr) {
 		if vkey == vkF && ctrlDown {
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, wmAppShowMenu, 0, 0)
+			}
+			return true
+		}
+		if vkey == vkN && ctrlDown {
+			if mainHwnd != 0 {
+				procPostMessageW.Call(mainHwnd, wmAppQuickMenu, 0, 0)
 			}
 			return true
 		}
@@ -340,7 +361,7 @@ func showWebUI(hwnd uintptr) {
 		});
 		window.addEventListener('mousedown', function() { hideMenu(); });
 		window.addEventListener('keydown', function(e) {
-			if (e.key === 'Escape') { hideMenu(); hideCtrlModal(); }
+			if (e.key === 'Escape') { hideMenu(); hideCtrlModal(); hideQuickModal(); }
 		});
 		var ctrlBackdrop = null;
 		function hideCtrlModal() {
@@ -386,6 +407,58 @@ func showWebUI(hwnd uintptr) {
 			ctrlBackdrop.onmousedown = function(ev){ if (ev.target === ctrlBackdrop) hideCtrlModal(); };
 			document.body.appendChild(ctrlBackdrop);
 		};
+		var quickBackdrop = null;
+		function hideQuickModal() {
+			if (quickBackdrop && quickBackdrop.parentNode) { quickBackdrop.parentNode.removeChild(quickBackdrop); }
+			quickBackdrop = null;
+		}
+		window.__openWebUiShowQuickModal = function() {
+			hideMenu();
+			hideCtrlModal();
+			if (quickBackdrop) { hideQuickModal(); return; }
+			quickBackdrop = document.createElement('div');
+			quickBackdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(12,12,10,0.58);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;font-family:"Segoe UI",system-ui,sans-serif;';
+			var card = document.createElement('div');
+			card.style.cssText = 'width:300px;background:#24241f;border:1px solid #42423a;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,0.55);overflow:hidden;color:#ecece6;';
+			var hdr = document.createElement('div');
+			hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid #31312b;font-size:14px;font-weight:600;';
+			hdr.textContent = 'New';
+			var xbtn = document.createElement('div');
+			xbtn.textContent = '\u00d7';
+			xbtn.style.cssText = 'width:26px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:6px;cursor:pointer;color:#8a8a82;font-size:18px;line-height:1;';
+			xbtn.onmouseenter = function(){ xbtn.style.background = '#30302a'; xbtn.style.color = '#ffffff'; };
+			xbtn.onmouseleave = function(){ xbtn.style.background = 'transparent'; xbtn.style.color = '#8a8a82'; };
+			xbtn.onclick = hideQuickModal;
+			hdr.appendChild(xbtn);
+			card.appendChild(hdr);
+			var body = document.createElement('div');
+			body.style.cssText = 'padding:14px;display:flex;flex-direction:column;gap:10px;';
+			var b = document.createElement('button');
+			b.textContent = 'Local Models';
+			b.style.cssText = 'width:100%;padding:10px 14px;border-radius:8px;border:1px solid #3898da;background:#3898da;color:#ffffff;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background 0.12s;';
+			b.onmouseenter = function(){ b.style.background = '#48a6e6'; };
+			b.onmouseleave = function(){ b.style.background = '#3898da'; };
+			b.onclick = function(){ hideQuickModal(); window.chrome.webview.postMessage('act:open_local_models'); };
+			body.appendChild(b);
+			var nb = document.createElement('button');
+			nb.textContent = 'Ngrok (Public Link)';
+			nb.style.cssText = 'width:100%;padding:10px 14px;border-radius:8px;border:1px solid #42423a;background:#2a2a25;color:#ecece6;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background 0.12s;';
+			nb.onmouseenter = function(){ nb.style.background = '#383830'; };
+			nb.onmouseleave = function(){ nb.style.background = '#2a2a25'; };
+			nb.onclick = function(){ hideQuickModal(); window.chrome.webview.postMessage('act:open_ngrok'); };
+			body.appendChild(nb);
+			var sb = document.createElement('button');
+			sb.textContent = 'Server (API Router)';
+			sb.style.cssText = 'width:100%;padding:10px 14px;border-radius:8px;border:1px solid #42423a;background:#2a2a25;color:#ecece6;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background 0.12s;';
+			sb.onmouseenter = function(){ sb.style.background = '#383830'; };
+			sb.onmouseleave = function(){ sb.style.background = '#2a2a25'; };
+			sb.onclick = function(){ hideQuickModal(); window.chrome.webview.postMessage('act:open_server'); };
+			body.appendChild(sb);
+			card.appendChild(body);
+			quickBackdrop.appendChild(card);
+			quickBackdrop.onmousedown = function(ev){ if (ev.target === quickBackdrop) hideQuickModal(); };
+			document.body.appendChild(quickBackdrop);
+		};
 		window.addEventListener('click', function(e) {
 			setTimeout(report, 80);
 			var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -405,6 +478,7 @@ func showWebUI(hwnd uintptr) {
 
 	webView.Resize()
 	webView.Show()
+	procSetWindowPos.Call(webHostHwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 	url := server.URL()
 	urlMu.Lock()
 	currentURL = formatDisplayURL(url)

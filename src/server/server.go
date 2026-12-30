@@ -42,6 +42,13 @@ func trimPath(p string) string {
 	return strings.TrimRight(strings.TrimSpace(p), `\/`)
 }
 
+func isSafeCmdPath(p string) bool {
+	if p == "" {
+		return false
+	}
+	return !strings.ContainsAny(p, "\"&|<>^%\r\n")
+}
+
 // setEnv replaces an existing environment variable (case-insensitive on Windows) or appends it.
 func setEnv(env []string, key, value string) []string {
 	prefix := strings.ToUpper(key) + "="
@@ -232,6 +239,10 @@ func killProcessTree(pid int) {
 func Start(activateBat, envPath string, onLog func(string), onReady func()) {
 	activateBat = trimPath(activateBat)
 	envPath = trimPath(envPath)
+	if !isSafeCmdPath(activateBat) || !isSafeCmdPath(envPath) {
+		onLog("[ERROR] Refusing to launch with unsafe characters in Conda path.")
+		return
+	}
 	url := URL()
 	healthURL := HealthURL()
 	port := config.GetSettings().Port
@@ -282,6 +293,11 @@ func Start(activateBat, envPath string, onLog func(string), onReady func()) {
 func InstallEnv(activateBat, targetEnv string, onLog func(string), onDone func(bool)) {
 	activateBat = trimPath(activateBat)
 	targetEnv = trimPath(targetEnv)
+	if !isSafeCmdPath(activateBat) || !isSafeCmdPath(targetEnv) {
+		onLog("[ERROR] Refusing to install with unsafe characters in target path.")
+		onDone(false)
+		return
+	}
 	gen := reserveGen()
 	onLog("[INFO] Creating Conda environment (Python 3.11 via conda-forge): " + targetEnv)
 

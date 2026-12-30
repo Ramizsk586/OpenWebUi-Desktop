@@ -60,7 +60,11 @@ func flushLogs() {
 	logQueue = nil
 	logMu.Unlock()
 
-	batchRedraw := len(lines) > 3
+	// Never send WM_SETREDRAW(1) to a hidden window: Windows sets WS_VISIBLE on it,
+	// which places the invisible RICHEDIT50W console over WebView2 and steals mouse input.
+	vis, _, _ := procIsWindowVisible.Call(consoleHwnd)
+	consoleVisible := vis != 0
+	batchRedraw := consoleVisible && len(lines) > 3
 	if batchRedraw {
 		procSendMessageW.Call(consoleHwnd, wmSetRedraw, 0, 0)
 	}
@@ -98,10 +102,12 @@ func flushLogs() {
 	}
 	flushChunk()
 
-	procSendMessageW.Call(consoleHwnd, emScrollCaret, 0, 0)
-	if batchRedraw {
-		procSendMessageW.Call(consoleHwnd, wmSetRedraw, 1, 0)
-		procInvalidateRect.Call(consoleHwnd, 0, 1)
+	if consoleVisible {
+		procSendMessageW.Call(consoleHwnd, emScrollCaret, 0, 0)
+		if batchRedraw {
+			procSendMessageW.Call(consoleHwnd, wmSetRedraw, 1, 0)
+			procInvalidateRect.Call(consoleHwnd, 0, 1)
+		}
 	}
 }
 
